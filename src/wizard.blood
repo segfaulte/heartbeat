@@ -1,0 +1,370 @@
+/// A new song in four steps: what kind it is, its hook and lead, how it moves and sounds, and its form.
+/// Every step can be left, and what is there by then stays to work on by hand.
+namespace seahawk
+
+pub const STEPS: [str; 4] = ["Kind of song", "Hook and lead", "Sound and feel", "Arrangement"]
+
+/// The step that is open: 0 to 3, or 99 when no new song is being set up.
+pub fn App.step(s: App) -> u32 { if s.start_shown() { 0u32 } else if s.ideas_shown() && s.ideas.fresh { std.num.max(s.ideas.step, 1u32) } else { 99u32 } }
+
+/// One part of a form. `from` and `to` say how strong it is at its start and its end, 0 to 1.
+pub struct Stretch { pub name: str, pub bars: u32, pub from: f32, pub to: f32, pub what: str }
+
+/// A way to lay out the song.
+pub struct Form { pub name: str, pub why: str, pub parts: Vec<Stretch> }
+
+pub fn Form.bars(f: Form) -> u32 { let n: u32 = 0u32; for p in f.parts { n += p.bars }; n }
+
+fn sec(name: str, bars: u32, from: f32, to: f32, what: str) -> Stretch { Stretch { name: name.clone(), bars, from, to, what: what.clone() } }
+
+/// Whether any of these words is in the text.
+fn speaks(text: str, words: [str]) -> bool { for w in words { if text.contains(w) { return true } }; false }
+
+/// Forms that suit a song: `about` is what was asked for, `hook` and `lead` the names of what was picked.
+/// The one that suits it best comes first.
+pub fn forms(bpm: f32, about: str, hook: str, lead: str) -> Vec<Form> {
+    let ask = about.lower()
+    // Songs with a chorus, and tracks with a drop.
+    let sung = bpm < 112.0 || speaks(ask, ["synthwave", "pop", "lo-fi", "lofi", "rock", "ballad", "r&b", "soul", "disco", "metal"])
+    let club = !sung && bpm >= 118.0 && bpm <= 150.0 && speaks(ask, ["house", "techno", "trance", "garage", "club", "groove"])
+    let low = if sung { "Verse" } else { "Breakdown" }
+    let up = if sung { "Lift" } else { "Build" }
+    let top = if sung { "Chorus" } else { "Drop" }
+    let last = if sung { "Last chorus" } else { "Second drop" }
+    // Fast songs need longer parts to breathe, slow ones shorter.
+    let b8: u32 = 8u32
+    let b16: u32 = if bpm < 100.0 { 8u32 } else { 16u32 }
+    let long: u32 = if bpm >= 155.0 { 16u32 } else { 8u32 }
+    let h = if hook.len() > 0 { hook.clone() } else { lead.clone() }
+    let l = if lead.len() > 0 { lead.clone() } else { hook.clone() }
+    let safe = Form { name: "Safe and simple", why: "The shape most hits use. $h opens it, and $l comes in with the first ${top.lower()}.", parts: [
+        sec("Intro", b8, 0.2, 0.35, "$h alone, thin and filtered"), sec(low, long, 0.4, 0.45, "$h over soft chords and light drums"), sec(up, 4u32, 0.5, 0.75, "rising, no kick at the end")
+        sec(top, b16, 0.88, 0.88, "$h and $l together, full drums and bass"), sec("$low 2", b8, 0.4, 0.4, "a new view of $l, few drums"), sec("$up 2", 4u32, 0.5, 0.8, "rising")
+        sec(last, b16, 0.95, 0.95, "everything, with a small change"), sec("Outro", b8, 0.45, 0.15, "parts leave one by one")] }
+    let big = Form { name: "Big finish", why: "Holds back at first, then climbs twice. The loudest moment is a crescendo at the very end.", parts: [
+        sec("Intro", b8, 0.12, 0.25, "$h far away"), sec(low, b8, 0.3, 0.4, "$h closer, first drums"), sec(up, 4u32, 0.45, 0.65, "rising"), sec(top, b8, 0.7, 0.7, "$h with drums and bass, $l held back")
+        sec("$low 2", long, 0.3, 0.35, "$l alone, slow and wide"), sec("Long build", b8, 0.35, 0.85, "one long climb"), sec(last, b16, 0.9, 0.92, "$h and $l together, doubled on bigger sounds"), sec("Crescendo", b8, 0.85, 1.0, "every layer joins, growing until the last beat"), sec("Last note", 2u32, 0.35, 0.1, "one chord rings out")] }
+    let quick = Form { name: "Straight in", why: "$h hits in the first seconds. Short, made for clips and playlists.", parts: [
+        sec("Hook", 4u32, 0.55, 0.7, "$h with drums right away"), sec(top, b16, 0.88, 0.88, "$h and $l with everything"), sec(low, b8, 0.4, 0.4, "$l alone, air"), sec(up, 4u32, 0.5, 0.8, "rising")
+        sec(last, b16, 0.95, 0.95, "everything, with a new detail"), sec("Outro", 4u32, 0.5, 0.2, "$h once more, then out")] }
+    let slow = Form { name: "Slow burn", why: "One long climb to a single peak. A new layer every eight bars, and $l only at the top.", parts: [
+        sec("First layer", b8, 0.08, 0.15, "only a pulse and a hint of $h"), sec("Second layer", b8, 0.22, 0.28, "bass joins"), sec("Third layer", b8, 0.36, 0.42, "drums join, $h clear")
+        sec("Fourth layer", b8, 0.5, 0.58, "chords open up"), sec("Climb", b8, 0.62, 0.88, "tension, the kick drops out at the end"), sec("Peak", b16, 1.0, 1.0, "$l at last, over everything"), sec("Fade", b8, 0.5, 0.08, "layers leave in the order they came")] }
+    let mix = if sung { Form { name: "Tells a story", why: "Verses and choruses with a bridge that turns everything around before the last chorus.", parts: [
+        sec("Intro", 4u32, 0.2, 0.3, "$h alone"), sec("Verse 1", b8, 0.38, 0.4, "$l in short phrases over bass and drums"), sec("Chorus 1", b8, 0.75, 0.75, "$h in full"), sec("Verse 2", b8, 0.45, 0.48, "busier than the first")
+        sec("Chorus 2", b8, 0.82, 0.82, "$h and $l"), sec("Bridge", b8, 0.3, 0.6, "new chords, no $h"), sec("Last chorus", b16, 0.95, 1.0, "everything, with $l on top"), sec("Outro", 4u32, 0.35, 0.1, "$h slows to a stop")] } }
+        else { Form { name: "For the club", why: "Drums alone at both ends, so a DJ can mix it in and out. The middle belongs to $h.", parts: [
+        sec("Drums in", 16u32, 0.35, 0.5, "kick, hats and percussion, no tune"), sec("Groove", b8, 0.58, 0.62, "bass joins, bits of $h"), sec("Breakdown", b8, 0.3, 0.4, "no kick, $h in full"), sec("Build", 4u32, 0.5, 0.8, "rising")
+        sec("Drop", b16, 0.92, 0.92, "$h and $l over the full groove"), sec("Groove 2", b8, 0.65, 0.65, "$l in pieces"), sec("Drums out", 16u32, 0.5, 0.3, "kick, hats and percussion, no tune")] } }
+    let fade = Form { name: "Soft landing", why: "Peaks early, then lets go, until only $h is left at the end.", parts: [
+        sec("Intro", 4u32, 0.3, 0.4, "$h with a light beat"), sec(up, 4u32, 0.5, 0.75, "rising"), sec(top, b16, 0.95, 0.95, "$h and $l with everything"), sec(low, b8, 0.45, 0.45, "$l alone")
+        sec(last, b16, 0.82, 0.78, "warmer and wider than the first"), sec("Letting go", b8, 0.6, 0.3, "drums thin out, then stop"), sec("$h alone", b8, 0.22, 0.05, "only $h, slower and softer")] }
+    // What was asked for decides which one is suggested.
+    let all: Vec<Form> = [move safe, move big, move quick, move slow, move mix, move fade]
+    let best: u64 = if speaks(ask, ["festival", "anthem", "dubstep", "epic", "trailer", "orchestr", "stadium"]) { 1 }
+        else if club || (sung && speaks(ask, ["pop", "metal", "rock", "ballad", "drive"])) { 4 } else if speaks(ask, ["trap", "phonk", "viral", "tiktok", "short"]) { 2 }
+        else if speaks(ask, ["ambient", "melodic", "progressive", "hypnotic", "slow burn"]) { 3 } else if speaks(ask, ["sad", "rain", "calm", "soft", "lo-fi", "lofi"]) { 5 } else { 0 }
+    if best > 0 { let f = all.remove(best) ?? Form { name: "", why: "", parts: [] }; let _: Option<()> = try all.insert(0, move f) }
+    all
+}
+
+/// Everything the person said they want so far.
+fn App.wanted(s: App) -> str { let out = ""; for t in s.talk { if t.me { out.push("${t.text} ") } }; "$out${s.ideas.said}" }
+
+pub fn App.forms(s: App) -> Vec<Form> {
+    forms(s.song.bpm, s.wanted(), if s.lit(false) is .Some(i) { s.ideas.hooks[i].name.clone() } else { "" }, if s.lit(true) is .Some(i) { s.ideas.leads[i].name.clone() } else { "" })
+}
+
+/// The settings on offer for the hook and lead, worked out once: for each of tempo, groove, drums, color and
+/// space the name, what it does, and which choice of `Song.globes` it is.
+fn ways_of(base: Song, about: str) -> Vec<Vec<(str, str, u32)>> {
+    let out: Vec<Vec<(str, str, u32)>> = []
+    for w in 0..5u32 {
+        let row: Vec<(str, str, u32)> = []
+        let all = base.globes(w)
+        for i in 0..all.len() {
+            if all[i].ask.len() > 0 { continue }
+            if i == 0 { row.push((if w == G_COLOR && base.looks.is_empty() { "Clean" } else if w == G_DRUMS && !base.has_drums() { "Agent's choice" } else { globe_word(base, w) }, if w == G_DRUMS && !base.has_drums() { "No drums yet. The agent writes them." } else { "As it was written." }, 0u32)); continue }
+            if all[i].song == base || all[i].name == row[0].0 { continue }
+            row.push((all[i].name.clone(), all[i].why.clone(), i.to_u32()))
+        }
+        if w == G_DRUMS {
+            // The ones that suit the song, best first.
+            let some: Vec<(str, str, u32)> = [row[0].clone()]
+            for k in kits_for(base.bpm, about) { for c in row { if c.2 == k + 1u32 && some.len() < 9 { some.push(c.clone()) } } }
+            row = move some
+        }
+        out.push(move row)
+    }
+    out
+}
+
+/// What a setting does, for the pointer resting on it.
+pub fn App.way_why(s: App, which: u32, i: u32) -> str {
+    if which.to_u64() < s.ways.len() { for c in s.ways[which.to_u64()] { if c.2 == i { return c.1.clone() } } }
+    ""
+}
+
+/// The hook and lead with every chosen setting on them.
+pub fn dressed(base: Song, picks: Vec<u32>) -> Song {
+    let n = base.clone()
+    for w in 0..std.num.min(picks.len(), 5) {
+        if picks[w] == 0u32 { continue }
+        let all = n.globes(w.to_u32())
+        if picks[w].to_u64() < all.len() { n = all[picks[w].to_u64()].song.clone() }
+    }
+    n
+}
+
+/// Takes the song as it is now as the start for the settings.
+fn App.rebase(mut s: App) { s.ideas.base = [s.song.clone()]; s.ideas.picks = [0u32; 5].to_vec(); s.ways = [] }
+
+/// Fills in what the open step needs, also after the app was closed in the middle.
+pub fn App.step_ready(mut s: App) {
+    if s.step() != 2u32 || s.ways.len() > 0 { return }
+    if s.ideas.base.is_empty() || s.ideas.picks.len() != 5 { s.rebase() }
+    s.ways = ways_of(s.ideas.base[0], s.wanted())
+}
+
+/// Hears the song change from outside a step, by undo or by the agent.
+pub fn App.step_moved(mut s: App) { if s.ideas.on && s.ideas.fresh && s.ideas.step >= 2u32 { s.rebase() } }
+
+pub fn App.step_act(mut s: App, a: Act) needs { Mac, std.sys.Fs } {
+    if s.ideas.again { s.tune_ideas(); s.step_again(a); return }
+    match a {
+        .WayGo { step } => {
+            if step == 0u32 { if s.ideas.on && s.ideas.step >= 2u32 && !s.ideas.base.is_empty() { s.plain_again() }; s.ideas.step = 1u32; s.starting = true; s.focus = 6u32; s.playing = false; s.play_seq += 1u32; s.stale = true; return }
+            if !s.ideas.on { return }
+            if step >= 2u32 && s.lit(false).is_none() && s.lit(true).is_none() { s.note("Pick a hook or a lead first", false); return }
+            s.starting = false
+            s.picking = true
+            // The settings step aside while the hook and lead are chosen, and come back after.
+            if step == 1u32 && s.ideas.step >= 2u32 { s.plain_again() }
+            if step >= 2u32 && s.ideas.step < 2u32 {
+                let was = s.ideas.picks.clone()
+                s.rebase()
+                if was.len() == 5 { s.ideas.picks = move was; s.song = dressed(s.ideas.base[0], s.ideas.picks); s.changed() }
+            }
+            s.ideas.step = step
+            s.more = ""
+            s.stale = true
+            s.unsaved_ns = std.perf.now_ns()
+            if step == 3u32 { s.ideas.form = 0u32 }
+            if step == 2u32 && !s.playing { s.playing = true; s.play_seq += 1u32 }
+        }
+        .WaySet { which, i } => {
+            if s.ideas.base.is_empty() || which > 4u32 { return }
+            s.mark()
+            s.ideas.picks[which.to_u64()] = i
+            s.song = dressed(s.ideas.base[0], s.ideas.picks)
+            s.changed()
+            if !s.playing { s.playing = true; s.play_seq += 1u32 }
+        }
+        .FormPick { i } => { s.ideas.form = i; s.unsaved_ns = std.perf.now_ns() }
+        .WayBuild => {
+            let all = s.forms()
+            if s.ideas.form.to_u64() >= all.len() { return }
+            let f = all[s.ideas.form.to_u64()]
+            let plan = f.plan()
+            let extra = s.more.trim()
+            s.build("Now write the whole song around it, ${f.bars()} bars in exactly this form, called \"${f.name}\": ${plan}Name the sections like that. Let the energy show in how many parts play, how loud, how busy and how bright they are, and use feels and moments for every climb. The bars that are there now are only the picks, so move them to where they belong. The producer also chose the tempo, swing, effects on the mix, pump, echo and room, so leave all of those as they are.${if s.ideas.picks.len() == 5 && s.ideas.picks[2] > 0u32 { " They chose the drums too, a ${kits()[std.num.min(s.ideas.picks[2].to_u64(), kits().len()) - 1].name.lower()} beat on ${s.song.drum_list()}: keep those channels with their sounds, and make that beat the main one of the song, with fills, rolls and quiet parts where the form needs them." } else { "" }}${if extra.len() > 0 { " They add: $extra." } else { "" }} ", "Build the song: ${f.name}${if extra.len() > 0 { ". $extra" } else { "" }}")
+            if s.ideas.building { s.more = "" }
+        }
+        _ => {}
+    }
+}
+
+/// The same steps for a song that is finished. The settings are already in it, so nothing is ever laid back.
+fn App.step_again(mut s: App, a: Act) needs { Mac, std.sys.Fs } {
+    match a {
+        .WayGo { step } => {
+            if step == 2u32 && s.ideas.step != 2u32 { s.rebase() }
+            s.starting = step == 0u32
+            s.picking = true
+            s.ideas.step = std.num.max(step, 1u32)
+            s.ideas.want_hook = ""
+            s.ideas.want_lead = ""
+            if !s.trial.is_empty() { s.trial = []; s.playing = false; s.play_seq += 1u32 }
+            s.whole = true
+            s.more = ""
+            if step == 0u32 { s.focus = 6u32 }
+            s.stale = true
+        }
+        .WaySet { which, i } => {
+            if s.ideas.base.is_empty() || which > 4u32 || s.ideas.picks[which.to_u64()] == i { return }
+            s.mark()
+            s.ideas.picks[which.to_u64()] = i
+            // What the pads recorded and the drawn line are not settings, and stay as they are.
+            s.song = dressed(s.ideas.base[0], s.ideas.picks)
+            s.changed()
+            s.tune_ideas()
+            if !s.playing { s.playing = true; s.play_seq += 1u32 }
+        }
+        .FormPick { i } => s.ideas.form = i
+        .WayBuild => {
+            let all = s.forms()
+            if s.ideas.form.to_u64() >= all.len() { s.note("Pick an arrangement first", false); return }
+            let f = all[s.ideas.form.to_u64()]
+            let extra = s.more.trim()
+            if !s.ask_ai("Rearrange this song into exactly this form, ${f.bars()} bars, called \"${f.name}\": ${f.plan()}Name the sections like that. Keep every channel, its sound and its tune, and keep the tempo and the way it swings. Use the music that is there: move it, repeat it, thin it out or build it up, and write new bars only where the form needs them. Details the producer made by hand should still be heard. Let the energy show in how many parts play, how loud, how busy and how bright they are.${if extra.len() > 0 { " Also: $extra" } else { "" }}", Scope { shown: "Rearrange the song: ${f.name}${if extra.len() > 0 { ". $extra" } else { "" }}", offer: PICK_NONE }) { return }
+            s.remember()
+            if !s.song.start.is_empty() { s.song.start[0].form = f.name.clone() }
+            s.more = ""
+            s.lock = "Rearranging your song: ${f.name}"
+            s.note("Rearranging the song", false)
+        }
+        _ => {}
+    }
+}
+
+/// The form in words, bar by bar.
+fn Form.plan(f: Form) -> str {
+    let plan = ""
+    let at: u32 = 1u32
+    for p in f.parts {
+        plan.push("bars $at to ${at + p.bars - 1u32} ${p.name}, energy ${std.f32.round(p.from * 10.0).to_i32()}${if std.f32.abs(p.to - p.from) > 0.06 { " going to ${std.f32.round(p.to * 10.0).to_i32()}" } else { "" }} of 10: ${p.what}; ")
+        at += p.bars
+    }
+    plan
+}
+
+/// The hook and lead as they were written, without the settings.
+fn App.plain_again(mut s: App) { if s.ideas.base.is_empty() { return }; s.song = s.ideas.base[0].clone(); s.changed() }
+
+/// The four steps along the top of the window. Those already seen can be gone back to.
+pub fn Scene.steps(mut o: Scene, s: App, x: f32, y: f32, w: f32) {
+    let now = s.step()
+    let teal: u32 = 0x5CF2D6u32
+    let each = std.num.min((w - 40.0) / 4.0, 190.0)
+    for i in 0..4u32 {
+        let k = i.to_u64()
+        let cx = x + 20.0 + i.to_f32() * each
+        let done = i < now || s.ideas.again || (s.ideas.on && i <= std.num.max(s.ideas.step, 1u32))
+        let hot = done && i != now && inside(s, cx, y + 8.0, each - 6.0, 26.0)
+        o.put(K_FLAT, cx, y + 11.0, 20.0, 20.0, if i == now { teal } else if done { 0x3E7F76u32 } else { 0x39444Au32 }, 1.0, [10.0, 0.0, 0.0, 0.0], 0u32)
+        o.say("${i + 1u32}", cx, y + 13.5, 20.0, 12.0, 3u8, if i == now { 0x10201Eu32 } else { INK }, 1u8)
+        o.say(STEPS[k], cx + 26.0, y + 13.5, each - 30.0, 12.0, if i == now { 3u8 } else { 1u8 }, if i == now || hot { INK } else if done { 0xB8D8D3u32 } else { 0x8E9BA1u32 }, 0u8)
+        if done && i != now { o.hit(.WayGo { step: i }, cx, y + 8.0, each - 6.0, 26.0) }
+    }
+    o.put(K_FLAT, x + 18.0, y + 40.0, w - 36.0, 1.0, 0xFFFFFFu32, 0.1, [0.0, 0.0, 0.0, 0.0], 0u32)
+}
+
+/// The window of the last two steps.
+pub fn App.way_board(s: App) -> (f32, f32, f32, f32) {
+    let f = s.frame()
+    let room = f.h - TOP - 12.0
+    let w = std.num.min(f.song_w - 24.0, 1080.0)
+    let h = std.num.min(room - 8.0, if s.ideas.step == 2u32 { 590.0 } else { 660.0 })
+    (10.0 + (f.song_w - w) * 0.5, TOP + std.num.max((room - h) * 0.36, 0.0), w, h)
+}
+
+/// Tempo, groove, drums, color and space, each a row of choices heard at once.
+pub fn Scene.ways_window(mut o: Scene, s: App, f: Frame) {
+    let teal: u32 = 0x5CF2D6u32
+    let (x, y, w, h) = s.way_board()
+    o.veil(0.0, TOP - 6.0, f.ai_x - 5.0, f.h - TOP + 6.0)
+    o.window(x, y, w, h)
+    o.steps(s, x, y, w)
+    o.say("How should it move and sound?", x + 22.0, y + 50.0, w - 220.0, 26.0, 16u8, INK, 0u8)
+    o.button(s, .IdeaDone, x + w - 104.0, y + 52.0, 84.0, 27.0, if s.ideas.again { "Done" } else { "Close" }, false, INK)
+    o.say(if s.ideas.again { "The first in each row is how your song is now. Click another to hear it. Your edits stay." } else { "Click anything to hear your hook and lead that way. You can mix them freely." }, x + 22.0, y + 83.0, w - 44.0, 13.0, 0u8, 0xC9D3D6u32, 0u8)
+    let rx = x + 250.0
+    let rw = w - 270.0
+    // Rows share the height that is left after their chips.
+    let need: f32 = 0.0
+    for q in 0..s.ways.len() { need += std.num.max(o.way_chips(s, q, rx, 0.0, rw, false), 50.0) }
+    let gap = std.num.clamp((h - 116.0 - 62.0 - need) / 5.0, 6.0, 26.0)
+    let ry = y + 114.0
+    for q in 0..s.ways.len() {
+        let tint = TINTS[(q * 2 + 1) % 12]
+        let tall = std.num.max(o.way_chips(s, q, rx, 0.0, rw, false), 50.0)
+        o.globe_pic(s, s.song, q.to_u32(), x + 22.0, ry, 50.0, 50.0, tint, if s.playing { 1.0 } else { 0.35 }, 3u32)
+        o.say(GLOBES[q], x + 84.0, ry + 1.0, 150.0, 14.0, 3u8, tint, 0u8)
+        for c in s.ways[q] { if c.2 == s.ideas.picks[q] { let lines = wrap(c.1, 11.0, 148.0); for k in 0..std.num.min(lines.len(), 2) { o.say(if k == 1 && lines.len() > 2 { clip_to("${lines[1]} ${lines[2]}", 11.0, 150.0) } else { lines[k].clone() }, x + 84.0, ry + 20.0 + k.to_f32() * 15.0, 156.0, 11.0, 0u8, 0xB9C4C8u32, 0u8) } } }
+        let _ = o.way_chips(s, q, rx, ry, rw, true)
+        ry += tall + gap
+    }
+    o.button(s, .WayGo { step: 1u32 }, x + 20.0, y + h - 50.0, 110.0, 34.0, "Back", false, INK)
+    o.go(s, .WayGo { step: 3u32 }, x + w - 200.0, y + h - 52.0, 180.0, "Next", true)
+}
+
+fn Scene.way_chips(mut o: Scene, s: App, row: u64, x: f32, y: f32, w: f32, draw: bool) -> f32 {
+    let tint = TINTS[(row * 2 + 1) % 12]
+    let cx: f32 = 0.0
+    let cy: f32 = 0.0
+    for c in s.ways[row] {
+        let bw = text_w(c.0, 12.0) + 20.0
+        if cx > 0.0 && cx + bw > w { cx = 0.0; cy += 30.0 }
+        if draw {
+            let on = c.2 == s.ideas.picks[row]
+            let hot = inside(s, x + cx, y + cy, bw, 25.0)
+            o.put(K_FLAT, x + cx, y + cy, bw, 25.0, if on || hot { tint } else { 0xFFFFFFu32 }, if on { 1.0 } else if hot { 0.35 } else { 0.1 }, [12.0, 0.0, 0.0, 0.0], 0u32)
+            o.say(c.0, x + cx, y + cy + 4.5, bw, 12.0, if on { 3u8 } else { 1u8 }, if on { 0x11181Au32 } else { INK }, 1u8)
+            o.hit(.WaySet { which: row.to_u32(), i: c.2 }, x + cx, y + cy, bw, 25.0)
+        }
+        cx += bw + 6.0
+    }
+    cy + 25.0
+}
+
+/// The one button that moves on.
+fn Scene.go(mut o: Scene, s: App, act: Act, x: f32, y: f32, w: f32, label: str, lit: bool) {
+    o.put(K_BUTTON, x, y, w, 38.0, 0x5CF2D6u32, 1.0, [9.0, 0.0, 0.0, 0.0], (if lit { 1u32 } else { 0u32 }) | (if inside(s, x, y, w, 38.0) { 2u32 } else { 0u32 }))
+    o.say(label, x, y + 10.0, w, 14.0, 3u8, if lit { 0x10201Eu32 } else { INK }, 1u8)
+    o.hit(act, x, y, w, 38.0)
+}
+
+/// Six ways to lay out the song, each drawn as how strong it is from start to end.
+pub fn Scene.forms_window(mut o: Scene, s: App, f: Frame) {
+    let teal: u32 = 0x5CF2D6u32
+    let (x, y, w, h) = s.way_board()
+    let busy = s.ai_job != 0u32
+    o.veil(0.0, TOP - 6.0, f.ai_x - 5.0, f.h - TOP + 6.0)
+    o.window(x, y, w, h)
+    o.steps(s, x, y, w)
+    o.say("How should it unfold?", x + 22.0, y + 50.0, w - 220.0, 26.0, 16u8, INK, 0u8)
+    o.button(s, .IdeaDone, x + w - 104.0, y + 52.0, 84.0, 27.0, if s.ideas.again { "Done" } else { "Close" }, false, INK)
+    o.say(if s.ideas.again { "The agent moves your music into the form you pick. Undo brings this version back." } else { "Each picture shows how strong the song is from start to end. The agent writes it that way." }, x + 22.0, y + 83.0, w - 44.0, 13.0, 0u8, 0xC9D3D6u32, 0u8)
+    let all = s.forms()
+    let cw = (w - 40.0 - 24.0) / 3.0
+    let ch = std.num.clamp((h - 114.0 - 110.0) / 2.0 - 12.0, 150.0, 214.0)
+    for i in 0..all.len() {
+        let me = all[i]
+        let cx = x + 20.0 + (i % 3).to_f32() * (cw + 12.0)
+        let cy = y + 114.0 + (i / 3).to_f32() * (ch + 12.0)
+        let on = s.ideas.form == i.to_u32()
+        let hot = inside(s, cx, cy, cw, ch)
+        o.put(K_FLAT, cx - 2.0, cy - 2.0, cw + 4.0, ch + 4.0, if on { teal } else { 0x5A6C70u32 }, if on { 1.0 } else if hot { 0.8 } else { 0.35 }, [12.0, 0.0, 0.0, 0.0], 0u32)
+        o.put(K_FLAT, cx, cy, cw, ch, 0x11171Au32, 1.0, [10.0, 0.0, 0.0, 0.0], 0u32)
+        if !busy { o.hit(.FormPick { i: i.to_u32() }, cx, cy, cw, ch) }
+        // The shape: a strip for every two bars, as tall as the song is strong there.
+        let ph = ch - 98.0
+        let px = cx + 10.0
+        let pw = cw - 20.0
+        let total = me.bars().to_f32()
+        o.put(K_FLAT, px, cy + 9.0, pw, ph, 0x080C0Eu32, 1.0, [6.0, 0.0, 0.0, 0.0], 0u32)
+        let at: u32 = 0u32
+        for k in 0..me.parts.len() {
+            let p = me.parts[k]
+            let n = std.num.max(p.bars / 2u32, 1u32)
+            for q in 0..n {
+                let e = p.from + (p.to - p.from) * (q.to_f32() + 0.5) / n.to_f32()
+                let bh = std.num.max(e * (ph - 10.0), 3.0)
+                let sx = px + 3.0 + (at.to_f32() + q.to_f32() * 2.0) / total * (pw - 6.0)
+                let sw = 2.0 / total * (pw - 6.0) - 1.2
+                o.put(K_FLAT, sx, cy + 9.0 + ph - 4.0 - bh, std.num.max(sw, 1.5), bh, blend(0x35A8C4u32, if e > 0.6 { 0xF274B8u32 } else { 0xFFB454u32 }, unit(e * 1.15)), if on || hot { 1.0 } else { 0.62 }, [1.5, 0.0, 0.0, 0.0], 0u32)
+            }
+            at += p.bars
+        }
+        let ty = cy + ch - 84.0
+        let secs = (total * 240.0 / s.song.bpm).to_u32()
+        o.say(me.name, cx + 12.0, ty, cw - 110.0, 15.0, 3u8, if on { teal } else { INK }, 0u8)
+        o.say("${secs / 60u32}:${if secs % 60u32 < 10u32 { "0" } else { "" }}${secs % 60u32}", cx + cw - 62.0, ty + 2.0, 50.0, 12.0, 1u8, 0xB4BDC2u32, 2u8)
+        let lines = wrap(me.why, 11.5, cw - 26.0)
+        for q in 0..std.num.min(lines.len(), 3) { o.say(if q == 2 && lines.len() > 3 { "${lines[q]}..." } else { lines[q].clone() }, cx + 12.0, ty + 23.0 + q.to_f32() * 16.0, cw - 18.0, 11.5, 0u8, 0xC0CACDu32, 0u8) }
+        if i == 0 { o.put(K_FLAT, cx + 16.0, cy + 15.0, 96.0, 18.0, teal, 0.9, [9.0, 0.0, 0.0, 0.0], 0u32); o.say("Fits this song", cx + 16.0, cy + 17.0, 96.0, 11.0, 3u8, 0x10201Eu32, 1u8) }
+    }
+    o.field(x + 20.0, y + h - 96.0, w - 40.0, 32.0)
+    o.button(s, .WayGo { step: 2u32 }, x + 20.0, y + h - 50.0, 110.0, 34.0, "Back", false, INK)
+    o.go(s, .WayBuild, x + w - 240.0, y + h - 52.0, 220.0, if busy { "${if s.ideas.building { "Building" } else { "Writing" }}, ${since(std.perf.now_ns(), s.ai_ns) / 1000000000} s" } else if s.ideas.again { "Rearrange" } else { "Build song" }, !busy && (!s.ideas.again || s.ideas.form < 6u32))
+}

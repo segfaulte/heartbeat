@@ -1,0 +1,75 @@
+/// What the music does to the picture: lights behind the controls that follow the drums, and themes that
+/// color everything, from the buttons to the words.
+namespace seahawk
+
+/// A theme says what becomes of grey and of each color. Grey keeps its brightness, tinted by `grey`; what is
+/// left of a color over grey is mixed anew: `r`, `g` and `b` say how much red, green and blue it had each gets.
+pub struct Theme { pub name: str, pub show: u32, pub grey: [f32; 3], pub r: [f32; 3], pub g: [f32; 3], pub b: [f32; 3] }
+
+pub const T_BLOOD: u64 = 1
+
+pub fn themes() -> Vec<Theme> {
+    [
+        Theme { name: "Deep sea", show: 0x5CF2D6u32, grey: [1.0, 1.0, 1.0], r: [1.0, 0.0, 0.0], g: [0.0, 1.0, 0.0], b: [0.0, 0.0, 1.0] }
+        Theme { name: "Blood", show: 0xFF2A3Cu32, grey: [1.16, 0.86, 0.84], r: [1.0, 0.85, 0.5], g: [0.12, 0.1, 0.02], b: [0.06, 0.08, 0.3] }
+        Theme { name: "Ultraviolet", show: 0xB06CFFu32, grey: [0.98, 0.93, 1.12], r: [0.85, 0.42, 0.55], g: [0.12, 0.3, 0.2], b: [0.4, 0.85, 1.0] }
+        Theme { name: "Acid", show: 0x9CFF3Du32, grey: [0.93, 1.06, 0.9], r: [0.6, 0.42, 0.2], g: [0.6, 1.0, 0.75], b: [0.08, 0.1, 0.2] }
+        Theme { name: "Gold", show: 0xFFC24Au32, grey: [1.08, 1.0, 0.86], r: [1.0, 0.9, 0.5], g: [0.5, 0.68, 0.35], b: [0.06, 0.12, 0.25] }
+        Theme { name: "Ice", show: 0x8FD4FFu32, grey: [0.92, 1.0, 1.12], r: [0.42, 0.25, 0.3], g: [0.55, 0.72, 0.6], b: [0.8, 0.9, 1.0] }
+        Theme { name: "Silver", show: 0xD5DADDu32, grey: [1.0, 1.0, 1.0], r: [0.45, 0.65, 0.3], g: [0.45, 0.65, 0.3], b: [0.45, 0.65, 0.3] }
+    ]
+}
+
+/// A color as the theme shows it. The shader does the same to everything it draws.
+pub fn Theme.ink(t: Theme, hex: u32) -> u32 {
+    let c: [f32; 3] = [((hex >> 16u32) & 255u32).to_f32(), ((hex >> 8u32) & 255u32).to_f32(), (hex & 255u32).to_f32()]
+    let low = std.num.min(std.num.min(c[0], c[1]), c[2])
+    let out: u32 = 0u32
+    let rows: [[f32; 3]; 3] = [t.r, t.g, t.b]
+    for i in 0..3u64 {
+        // Words stay closer to white than surfaces do, so that they are easy to read.
+        let x = low * (1.0 + (t.grey[i] - 1.0) * 0.45)
+        for k in 0..3u64 { x += rows[i][k] * (c[k] - low) }
+        out = (out << 8u32) | std.num.clamp(x, 0.0, 255.0).to_u32()
+    }
+    out
+}
+
+/// The numbers the shader needs: the theme, then kick, bass, highs, and how much of a party it is.
+pub fn App.mood(s: App) -> Vec<f32> {
+    let t = themes()[std.num.min(s.theme.to_u64(), themes().len() - 1)]
+    [t.grey[0], t.grey[1], t.grey[2], 0.0, t.r[0], t.r[1], t.r[2], 0.0, t.g[0], t.g[1], t.g[2], 0.0, t.b[0], t.b[1], t.b[2], 0.0, s.beats[0], s.beats[1], s.beats[2], s.party_k]
+}
+
+/// Follows the drums, the bass and what plays on top, a little smoother than they are.
+pub fn App.party_beat(mut s: App) {
+    let now: [f32; 3] = [0.0; 3]
+    for i in 0..s.song.tracks.len() {
+        let p = s.song.tracks[i].part
+        let k: u64 = if p == KICK { 0 } else if p == BASS { 1 } else { 2 }
+        now[k] = std.num.max(now[k], s.levels[i])
+    }
+    for k in 0..3u64 { s.beats[k] = std.num.max(std.num.min(now[k] * 1.25, 1.0), s.beats[k] * (if k == 0 { 0.86 } else { 0.93 })) }
+    let goal: f32 = if !s.party { 0.0 } else if s.playing { 1.0 } else { 0.22 }
+    s.party_k += (goal - s.party_k) * 0.05
+}
+
+/// The list of themes, under its tile.
+pub fn Scene.theme_list(mut o: Scene, s: App) {
+    let all = themes()
+    let x = s.vw - GAP - 190.0
+    let y = TOP - 4.0
+    let w: f32 = 190.0
+    let h = all.len().to_f32() * 34.0 + 16.0
+    o.window(x, y, w, h)
+    for i in 0..all.len() {
+        let ry = y + 8.0 + i.to_f32() * 34.0
+        let on = s.theme == i.to_u32()
+        let hot = inside(s, x + 8.0, ry, w - 16.0, 32.0)
+        o.put(K_FLAT, x + 8.0, ry, w - 16.0, 32.0, 0xFFFFFFu32, if on { 0.2 } else if hot { 0.12 } else { 0.0 }, [8.0, 0.0, 0.0, 0.0], 0u32)
+        // Its own color, whatever theme is on.
+        o.put(K_FLAT, x + 18.0, ry + 7.0, 18.0, 18.0, all[i].show, 1.0, [9.0, 0.0, 0.0, 0.0], 8u32)
+        o.say(all[i].name, x + 48.0, ry + 7.5, w - 60.0, 13.5, if on { 3u8 } else { 1u8 }, INK, 0u8)
+        o.hit(.Theme { i: i.to_u32() }, x + 8.0, ry, w - 16.0, 32.0)
+    }
+}

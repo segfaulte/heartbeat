@@ -1,0 +1,149 @@
+namespace seahawk
+
+fn part_of(from: u32, to: u32, t0: u32, t1: u32) -> Scope { Scope { from, to, t0, t1, all: false, about: "" } }
+
+test "an answer changes only the place that was pointed at" {
+    let s = Song.fresh()
+    s.make_beat(0u32, 3u32, 0, 1u32)
+    let kept = s.clone()
+    let said = s.apply(part_of(2u32, 2u32, 3u32, 3u32), "Sure!\n```json\n{\"say\":\"ok\",\"do\":[{\"tempo\":70},{\"add\":\"Tuba\"},{\"remove\":[0]},{\"feel\":\"Slowed\"},{\"notes\":[[3,7.5,2,33,0.9],[6,0,1,60,1],[200,0,1,60,1],[3,99,1,60,1]],\"in\":[1,3]},{\"clear\":[0,1,2]}]}\n```", 1u32)?
+    assert said == "ok"
+    assert s.bpm == 124.0 && s.tracks.len() == 7 && s.feels.is_empty()
+    assert s.notes.len() == kept.notes.len() + 1
+    assert s.notes[s.notes.len() - 1] == Note { bar: 2u32, at: 180u32, len: 48u32, ch: 3u32, key: 33u32, vel: 0.9 }
+}
+
+test "a feel can be given to only the bars that were pointed at" {
+    let s = Song.fresh()
+    s.make_beat(0u32, 7u32, 0, 1u32)
+    let _ = s.apply(part_of(2u32, 5u32, 0u32, ALL), "{\"say\":\"ok\",\"do\":[{\"feel\":\"Build\",\"bars\":[1,8],\"lay\":0.5,\"sweep\":0.4,\"name\":\"Lift off\"},{\"chords\":\"Dm9 | G13\",\"bars\":[1,8]}]}", 1u32)?
+    assert s.feels.len() == 1 && s.feels[0].from == 2u32 && s.feels[0].to == 5u32
+    assert s.feels[0].name == "Lift off" && s.feels[0].lay == 0.5 && s.feels[0].rise > 0.5 && s.feels[0].sweep == 0.4
+    assert s.changes.len() == 4
+}
+
+test "a broken answer leaves the song alone" {
+    let s = Song.fresh()
+    s.make_beat(0u32, 0u32, 0, 1u32)
+    let before = s.notes.len()
+    for bad in ["", "no", "{\"say\":\"\"}", "{\"do\":[{\"add\":\"Kazoo\"}]}", "{\"do\":[{\"notes\":[[1]],\"in\":[1]}]}", "{\"do\":[{\"chords\":\"la la\"}]}"] {
+        let r: Option<str> = try s.apply(Scope {}, bad, 1u32)
+        assert r.is_none()
+    }
+    assert s.notes.len() == before
+}
+
+test "a first sketch can set the song, use stock parts, copy and name sections" {
+    let s = Song.fresh()
+    let _ = s.apply(Scope {}, "{\"say\":\"x\",\"do\":[{\"tempo\":84,\"key\":\"Bb\",\"scale\":\"dorian\"},{\"chords\":\"Cm9 | F13\",\"bars\":[1,2]},{\"beat\":\"House\",\"bars\":[1,2]},{\"comp\":\"Held\"},{\"bass\":\"Rolling\"},{\"arp\":\"Up\"},{\"line\":\"Hook\",\"on\":6,\"bars\":[1,2]},{\"riff\":\"Chug\",\"bars\":[1,2]},{\"harmony\":6,\"on\":4,\"bars\":[1,2]},{\"moment\":\"Drop hit\",\"bars\":[1,1]},{\"copy\":[1,2],\"to\":[3,5]},{\"sound\":6,\"name\":\"Sea lead\",\"instrument\":\"hoover\",\"knobs\":[0,2,-1],\"reverb\":0.4},{\"sections\":[{\"bar\":1,\"name\":\"Intro\"}]}]}", 1u32)?
+    assert s.bpm == 84.0 && s.root == 10u32 && s.scale == 2u32
+    assert s.used() == 6u32 && s.bars == 6u32 && s.sections.len() == 1
+    let per: [u64; 10] = [0; 10]
+    assert s.tracks.len() == 10
+    for n in s.notes { if n.bar == 4u32 { per[n.ch.to_u64()] += 1 } }
+    for k in 0..8u64 { assert per[k] > 0 }
+    assert per[6] == per[4]
+    assert s.tracks[6].name == "Sea lead" && s.tracks[6].preset == "Hoover"
+    assert s.tracks[6].knobs[1] == 1.0 && s.tracks[6].knobs[2] == 0.0 && s.tracks[6].rev == 0.4
+}
+
+test "the AI can add, copy and remove channels, each with its own effects" {
+    let s = Song.fresh()
+    s.notes.push(Note { bar: 0u32, at: 0u32, ch: 6u32, key: 70u32 })
+    let _ = s.apply(Scope {}, "{\"say\":\"x\",\"do\":[{\"duplicate\":6,\"name\":\"Echo lead\",\"effects\":[{\"type\":\"tape\",\"age\":0.7},{\"name\":\"Swing\",\"mix\":0.5,\"parts\":[{\"type\":\"Band\",\"cutoff\":0.4,\"move\":0.6},{\"type\":\"kazoo\"}]}]},{\"add\":\"suitcase keys\",\"volume\":0.5},{\"notes\":[[8,0,4,64,0.8],[6,8,4,72,0.8,\"fall\"]],\"in\":[2]},{\"remove\":[1,3]}]}", 1u32)?
+    // Channels 7 and 8 were new; with two taken out before them they end up as 5 and 6.
+    assert s.tracks.len() == 7 && s.tracks[5].name == "Echo lead" && s.tracks[6].preset == "Suitcase keys"
+    assert s.tracks[5].layers.len() == 2 && s.tracks[5].layers[0].parts[0].p[0] == 0.7 && s.tracks[5].layers[0].name == "Tape"
+    let l = s.tracks[5].layers[1].clone()
+    assert l.parts.len() == 1 && l.parts[0].kind == 13u32 && l.parts[0].p[2] == 0.6 && l.mix == 0.5
+    assert s.tracks[4].layers.is_empty() && s.tracks[4].name == "Lead"
+    assert s.notes.len() == 4 && s.notes[2].ch == 6u32 && s.notes[3].art == 1u32
+}
+
+test "the request holds the song, the place and the conversation" {
+    let s = Song.fresh()
+    s.make_beat(0u32, 1u32, 0, 1u32)
+    let _ = s.write_changes(0u32, 1u32, "Dm9 | G13")
+    s.set_feel(feel_of(3, 1u32, 1u32))
+    let c = part_of(1u32, 1u32, 0u32, 2u32)
+    c.about = "Kick to Hats, bar 2"
+    let text = ask(s, c, "busier", [Turn { me: true, text: "a night drive" }], "")
+    assert text.contains("Kick to Hats, bar 2") && text.contains("a night drive") && text.contains("Channel 0 bar 1: [0,0,")
+    assert text.contains("bar 2: G13") && text.contains("feel \"Laid back\"") && text.contains("Festival lead (as in Levels, Avicii)")
+    assert text.contains("Only bars 2 to 2 of channels 0 to 2")
+    c.loose = true
+    assert ask(s, c, "busier", [], "").contains("a hint, not a border")
+}
+
+test "takes each start from the song as it is" {
+    let s = demo()
+    let list = s.takes(Scope {}, "Sure: {\"say\":\"Two ways\",\"takes\":[{\"name\":\"Fast\",\"why\":\"Quicker\",\"do\":[{\"tempo\":140}]},{\"name\":\"Nothing\",\"do\":[]},{\"why\":\"No bass\",\"do\":[{\"clear\":[3],\"bars\":[1,28]}]},{\"name\":\"Odd\",\"do\":[{\"wat\":1}]}]}", 3u32)
+    assert list.len() == 2
+    assert list[0].name == "Fast" && list[0].song.bpm == 140.0
+    assert list[1].song.bpm == 126.0 && list[1].song.notes.len() < s.notes.len()
+    assert s.takes(Scope {}, "{\"say\":\"Done\",\"do\":[{\"tempo\":140}]}", 3u32).is_empty()
+    assert s.takes(Scope {}, "no music here", 3u32).is_empty()
+    // A take keeps inside a strict place like any other answer.
+    let one = s.takes(Scope { from: 4u32, to: 7u32, t0: 3u32, t1: 3u32, all: false }, "{\"takes\":[{\"name\":\"Less\",\"do\":[{\"clear\":[0,3],\"bars\":[1,28]}]}]}", 3u32)
+    assert one.len() == 1
+    for n in s.notes { let in_place = n.ch == 3u32 && n.bar >= 4u32 && n.bar <= 7u32; assert one[0].song.notes.contains(n) != in_place }
+}
+
+const IDEAS: str = "{\"say\":\"Neon\",\"set\":[{\"tempo\":170,\"key\":\"C\"},{\"chords\":\"Cm | Ab | Eb | Bb\",\"bars\":[1,4]}],\"hooks\":[{\"name\":\"Neon steps\",\"instrument\":\"Rave piano\",\"notes\":[[1,0,2,60,0.9],[2,4,2,63,0.8],[4,15,9,67,0.8]]},{\"name\":\"Neon steps\",\"instrument\":\"No such thing\",\"notes\":[[1,2,2,60,0.9],[2,4,2,63,0.8],[3,0,2,67,0.8]]},{\"name\":\"Too short\",\"notes\":[[1,0,2,60,0.9],[0,0,2,60,0.9],[1,99,2,60,0.9]]}],\"leads\":[{\"name\":\"Call\",\"instrument\":\"Silk lead\",\"notes\":[[1,0,2,72,0.9],[2,4,2,75,0.8],[3,0,2,79,0.8]]}]}"
+
+test "a new song starts from the hook and the lead that were picked" {
+    let s = Song.fresh()
+    let (c, bed) = s.ideas(Ideas {}, 0u32, IDEAS, 3u32)
+    assert c.on && c.fresh && c.hooks.len() == 2 && c.leads.len() == 1 && c.bars == 4u32
+    assert c.hooks[0].name != c.hooks[1].name && c.hooks[1].sound == "Rave piano"
+    assert bed.bpm == 170.0 && bed.root == 0u32 && bed.changes.len() == 4
+    let _ = bed.wear_idea(c, false, 0)
+    let _ = bed.wear_idea(c, true, 0)
+    assert bed.tracks.len() == 2 && bed.notes.len() == 6
+    // Another hook takes the place of the first one, and the lead stays.
+    let ch = bed.wear_idea(c, false, 1)
+    assert bed.tracks.len() == 2 && bed.tracks[ch.to_u64()].name == c.hooks[1].name && bed.named("Call").is_some()
+    // New hooks alone leave the leads on offer.
+    let (d, next) = bed.ideas(c, 0u32, "{\"hooks\":[{\"name\":\"Fresh one\",\"instrument\":\"Rave piano\",\"notes\":[[1,0,2,60,0.9],[2,4,2,63,0.8],[3,0,2,67,0.8]]}]}", 3u32)
+    assert d.fresh && d.hooks.len() == 1 && d.leads.len() == 1 && d.leads[0].name == "Call"
+    let _ = next.wear_idea(d, false, 0)
+    assert next.tracks.len() == 2 && next.named("Fresh one").is_some() && next.named("Call").is_some()
+}
+
+test "hooks for a song that has music go where they belong and leave the rest alone" {
+    let s = demo()
+    let (c, bed) = s.ideas(Ideas {}, 2u32, IDEAS.replace("\"say\"", "\"at\":17,\"say\""), 3u32)
+    assert !c.fresh && c.at == 16u32 && bed.bpm == s.bpm
+    let ch = bed.wear_idea(c, false, 0)
+    assert bed.tracks.len() == s.tracks.len() + 1 && bed.notes.len() == s.notes.len() + 3
+    for n in bed.notes { if n.ch == ch { assert n.bar >= 16u32 && n.bar < 20u32 } }
+    let (none, _) = s.ideas(Ideas {}, 0u32, "{\"say\":\"Done\",\"do\":[{\"tempo\":140}]}", 3u32)
+    assert !none.on
+}
+
+test "three sounds to pick from leave everything but the sound alone" {
+    let s = Song.fresh()
+    s.notes.push(Note { bar: 0u32, at: 0u32, ch: 6u32, key: 70u32 })
+    assert stack_on(mut s.tracks[6].layers, racks()[1].0.clone())
+    let c = part_of(0u32, 511u32, 6u32, 6u32)
+    c.offer = PICK_SOUND
+    let one = "{\"name\":\"Glass rain\",\"why\":\"x\",\"do\":[{\"sound\":6,\"instrument\":\"Hoover\",\"volume\":0.1,\"name\":\"Zap\",\"effects\":[{\"type\":\"Echo\"}]},{\"clear\":[6]}]}"
+    let got = s.takes(c, "{\"say\":\"ok\",\"takes\":[$one,{\"name\":\"Nothing\",\"do\":[]}]}", 1u32)
+    assert got.len() == 1
+    let t = got[0].song.tracks[6].clone()
+    assert t.preset == "Hoover" && t.name == s.tracks[6].name && t.vol == s.tracks[6].vol
+    assert t.layers.len() == 2 && t.layers[0].own && t.layers[1].name == "Cathedral"
+    assert got[0].song.notes == s.notes
+}
+
+test "a better effect takes the place of the old one" {
+    let s = Song.fresh()
+    s.tracks[6].layers.clear()
+    assert stack_on(mut s.tracks[6].layers, racks()[1].0.clone()) && stack_on(mut s.tracks[6].layers, racks()[2].0.clone())
+    let c = part_of(0u32, 511u32, 6u32, 6u32)
+    c.offer = PICK_FX
+    c.swap = 0u32
+    let got = s.takes(c, "{\"takes\":[{\"name\":\"Bigger\",\"do\":[{\"stack\":6,\"effect\":{\"name\":\"Bigger\",\"parts\":[{\"type\":\"Space\",\"size\":1}]}}]}]}", 1u32)
+    assert got.len() == 1 && got[0].song.tracks[6].layers.len() == 2
+    assert got[0].song.tracks[6].layers[0].name == "Bigger" && got[0].song.tracks[6].layers[1].name == "Underwater"
+}

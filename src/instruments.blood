@@ -1,0 +1,186 @@
+/// Plucked strings, bells and bowed or sung tones. Horns, piano, organ and the acoustic drums are in horns.blood.
+/// Each works on one voice for one sample and allocates nothing.
+namespace seahawk.dsp
+
+pub const K_SYNTH: u32 = 4u32
+pub const K_GUITAR: u32 = 6u32
+pub const K_BELL: u32 = 7u32
+pub const K_WIND: u32 = 8u32
+pub const K_FOLK: u32 = 9u32
+pub const K_CYM: u32 = 10u32
+pub const K_BRUSH: u32 = 11u32
+pub const K_SKIN: u32 = 12u32
+pub const K_BRASS: u32 = 13u32
+pub const K_REED: u32 = 14u32
+pub const K_PIANO: u32 = 15u32
+pub const K_ORGAN: u32 = 16u32
+
+/// Samples in one string: the lowest note is about 24 Hz.
+const STR_LEN: u64 = 2044
+/// Per voice: a string for each side, whose last few cells hold its settings.
+pub const STR_ALL: u64 = 4096
+const COEF: u64 = 4088
+
+@overflow(wrap) @inline
+fn grit(seed: u32, n: u32) -> f32 {
+    let x = (seed + n * 2654435761u32) * 1664525u32 + 1013904223u32
+    x = (x ^ (x >> 15u32)) * 2246822519u32
+    ((x ^ (x >> 13u32)) >> 8u32).to_f32() / 8388608.0 - 1.0
+}
+
+/// A plucked string: a delay line one period long that loses its brightness on every pass.
+/// Electric guitar (kind 6) knobs: pick, sustain, tone, gain, chug, vibrato, ring, wide.
+/// Folk strings (kind 9) knobs: pick, sustain, tone, buzz, body, vibrato, ring, wide.
+@inline
+fn string(mut v: Voice, c: Chan, mut fx: [f32], base: u64) -> (f32, f32) {
+    let electric = v.kind == K_GUITAR
+    let n = v.age.to_u32()
+    let two = c.p7 > 0.02
+    if v.age >= v.gate { v.rel = 1u32 }
+    if v.rel == 1u32 { v.env = v.env * fall(0.035 + c.p6 * c.p6 * 5.0) }
+    v.ph3 += (1.0 - v.ph3) * 0.0009
+    if n % 32u32 == 0u32 {
+        // A short note on a chugging guitar is played with the palm on the strings.
+        let mute = if electric && v.slot == 1u32 { c.p4 } else { 0.0 }
+        let late = clamp((v.age - 9000.0) / 14000.0, 0.0, 1.0)
+        v.fenv = wrap1(v.fenv + 32.0 * 5.6 / SR)
+        let bend = 1.0 + c.p5 * c.p5 * 0.022 * late * std.f32.sin(v.fenv * 6.2831853)
+        let hz = v.hz * v.ph3 * bend
+        let t60 = (0.35 + c.p1 * c.p1 * 14.0) * (1.0 - mute * 0.5) * std.f32.exp2((60.0 - v.key) / 30.0)
+        t60 = if mute > 0.0 { std.num.min(t60, 1.2 - mute * 0.98) } else { t60 }
+        let g = clamp((if electric { 0.38 } else { 0.56 }) + c.p0 * 0.24 + c.p1 * 0.3 - mute * 0.34, 0.12, 0.985)
+        for i in 0..2u64 {
+            // The second string is a second take, a few cents away.
+            let off = if i == 0 { 1.0 } else { 1.0 + c.p7 * (if electric { 0.0028 } else { 0.005 }) }
+            let p = SR / (hz * off)
+            let o = base + COEF + i * 2
+            fx[o] = clamp(p - (1.0 - g) / g, 2.0, 2040.0)
+            fx[o + 1] = std.f32.exp(-6.9 * p / (SR * t60))
+        }
+        fx[base + COEF + 4] = g
+    }
+    let g = fx[base + COEF + 4]
+    let soft_pick = 0.1 + c.p0 * 0.8
+    let out: [f32; 2] = [0.0; 2]
+    for i in 0..2u64 {
+        if i == 1 && !two { out[1] = out[0]; break }
+        let line = base + i * STR_LEN
+        let o = base + COEF + i * 2
+        let period = fx[o]
+        let last = if i == 0 { v.z0 } else { v.z2 }
+        let buzz = if !electric && last > 0.0 { period * c.p3 * 0.05 * std.num.min(last, 1.0) } else { 0.0 }
+        let back = std.num.max(period - buzz, 2.0)
+        let d = back.to_u32()
+        let f = back - d.to_f32()
+        let x: f32 = 0.0
+        if n > d + 1u32 {
+            let a = fx[line + ((n - d) % 2044u32).to_u64()]
+            let b = fx[line + ((n - d - 1u32) % 2044u32).to_u64()]
+            x = a + (b - a) * f
+        }
+        // The pick: a burst of noise with a notch where the pick meets the string.
+        let len = period.to_u32()
+        let gap = (period * (if i == 0 { 0.13 } else { 0.17 })).to_u32() + 1u32
+        let e: f32 = 0.0
+        if n < len + gap {
+            let sd = v.seed.wrapping_add(i.to_u32() * 7717u32)
+            if n < len { e += grit(sd, n) }
+            if n >= gap { e -= grit(sd, n - gap) }
+        }
+        if i == 0 {
+            v.z1 += soft_pick * (e - v.z1)
+            v.z0 += g * (x * fx[o + 1] - v.z0)
+            let y = v.z0 + v.z1 * 0.55
+            fx[line + (n % 2044u32).to_u64()] = y
+            out[0] = y
+        } else {
+            v.z3 += soft_pick * (e - v.z3)
+            v.z2 += g * (x * fx[o + 1] - v.z2)
+            let y = v.z2 + v.z3 * 0.55
+            fx[line + (n % 2044u32).to_u64()] = y
+            out[1] = y
+        }
+    }
+    let amp = v.env * v.vel
+    if v.rel == 1u32 && v.env < 0.0004 { v.live = 0u32 }
+    (out[0] * amp, (out[0] + (out[1] - out[0]) * std.num.min(c.p7 * 1.6, 1.0)) * amp)
+}
+
+/// Struck metal, wood and glass. Knobs: metal, strike, bright, shimmer, tremolo, mallet, ring, body.
+@inline
+fn bell(mut v: Voice, c: Chan) -> (f32, f32) {
+    let ratios: [f32; 8] = [1.0, 2.0, 3.0, 4.0, 3.52, 5.4, 7.07, 9.2]
+    let ratio = ratios[clamp(c.p0 * 7.99, 0.0, 7.0).to_u64()]
+    if v.age >= v.gate { v.rel = 1u32 }
+    let long = (0.12 + c.p6 * c.p6 * 7.0) * std.f32.exp2((60.0 - v.key) / 26.0)
+    v.env = v.env * fall(if v.rel == 1u32 { std.num.min(long, 0.12 + c.p6 * 2.4) } else { long })
+    v.fenv = v.fenv * fall(long * (0.06 + c.p2 * 0.7))
+    let d = v.hz / SR
+    v.ph0 = wrap1(v.ph0 + d)
+    v.ph1 = v.ph1 + d * ratio
+    v.ph1 = v.ph1 - std.f32.floor(v.ph1)
+    v.ph2 = v.ph2 + d * 2.756
+    v.ph2 = v.ph2 - std.f32.floor(v.ph2)
+    v.ph3 = wrap1(v.ph3 + 5.2 / SR)
+    let push = c.p1 * c.p1 * 5.0 * v.fenv * (0.35 + 0.65 * v.vel)
+    let a = std.f32.sin(v.ph0 * 6.2831853 + std.f32.sin(v.ph1 * 6.2831853) * push)
+    let b = std.f32.sin(v.ph2 * 6.2831853) * c.p3 * v.fenv * 0.6
+    let tap = rnd(mut v.seed) * std.f32.exp(-v.age / SR * 260.0) * c.p5
+    v.z0 += 0.3 * (tap - v.z0)
+    v.z1 += 0.002 * (a - v.z1)
+    let warm = (a - v.z1) * (0.75 + c.p7 * 0.6)
+    let x = (warm + b + v.z0 * 1.4) * v.env * v.vel * 0.5 * std.num.min(v.age / 40.0, 1.0)
+    let t = std.f32.sin(v.ph3 * 6.2831853) * c.p4 * 0.6
+    if v.env * v.vel < 0.0004 { v.live = 0u32 }
+    (x * (1.0 + t), x * (1.0 - t))
+}
+
+/// Bowed, blown and sung tones. Knobs: reed, breath, tone, vowel, vibrato, attack, release, glide.
+@inline
+fn wind(mut v: Voice, c: Chan) -> f32 {
+    if v.age >= v.gate { v.rel = 1u32 }
+    if v.rel == 0u32 {
+        v.env += (1.02 - v.env) * (3.9 / ((0.012 + c.p5 * c.p5 * 1.4) * SR))
+        if v.env > 1.0 { v.env = 1.0 }
+    } else { v.env = v.env * fall(0.06 + c.p6 * c.p6 * 3.0) }
+    v.ph3 += (1.0 - v.ph3) * (0.0025 - c.p7 * 0.0023)
+    v.fenv = wrap1(v.fenv + 5.3 / SR)
+    let late = clamp((v.age - 7000.0) / 16000.0, 0.0, 1.0)
+    let vib = std.f32.sin(v.fenv * 6.2831853) * c.p4 * c.p4 * late
+    let d = v.hz * v.ph3 * (1.0 + vib * 0.03) / SR
+    v.ph0 = wrap1(v.ph0 + d)
+    let n = rnd(mut v.seed)
+    let reed = osc(v.ph0, d, c.p0 * 0.75)
+    // Breath comes and goes with the tone, and is strongest as the note starts.
+    let puff = n * c.p1 * (0.22 + 0.7 * std.f32.exp(-v.age / SR * 18.0))
+    let x = reed + puff
+    let g = std.f32.tan(3.14159265 * clamp(180.0 * std.f32.exp2(c.p2 * 6.2 + (v.key - 60.0) / 30.0 + v.vel * 0.6), 60.0, 14000.0) / SR)
+    let k = 1.2
+    let a1 = 1.0 / (1.0 + g * (g + k))
+    let y1 = a1 * (v.z0 + g * (x - v.z1))
+    let y2 = v.z1 + g * y1
+    v.z0 = 2.0 * y1 - v.z0
+    v.z1 = 2.0 * y2 - v.z1
+    let out = y2
+    if c.p3 > 0.02 {
+        // Two resonances of a mouth moving from "oo" through "ah" to "ee".
+        let t = c.p3 * 2.0
+        let f1 = if t < 1.0 { 320.0 + 400.0 * t } else { 720.0 - 430.0 * (t - 1.0) }
+        let f2 = if t < 1.0 { 840.0 + 340.0 * t } else { 1180.0 + 1080.0 * (t - 1.0) }
+        let ga = 3.14159265 * f1 / SR
+        let aa = 1.0 / (1.0 + ga * (ga + 0.16))
+        let m1 = aa * (v.z2 + ga * (x - v.z3))
+        let m2 = v.z3 + ga * m1
+        v.z2 = 2.0 * m1 - v.z2
+        v.z3 = 2.0 * m2 - v.z3
+        let gb = 3.14159265 * f2 / SR
+        let ab = 1.0 / (1.0 + gb * (gb + 0.1))
+        let q1 = ab * (v.ph1 + gb * (x - v.ph2))
+        let q2 = v.ph2 + gb * q1
+        v.ph1 = 2.0 * q1 - v.ph1
+        v.ph2 = 2.0 * q2 - v.ph2
+        out = y2 * 0.22 + m1 * 0.42 + q1 * 0.22
+    }
+    if v.rel == 1u32 && v.env < 0.0004 { v.live = 0u32 }
+    out * v.env * v.vel * 0.5 * (1.0 + vib * 0.5)
+}

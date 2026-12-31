@@ -1,0 +1,263 @@
+/// The box where one writes to the agent. Ready-made fields have only one line, so this one takes the
+/// keys itself, keeps the words and undo in a field that is never shown, and draws them in lines.
+namespace seahawk
+
+pub const PEN_SIZE: f32 = 15.0
+pub const PEN_LINE: f32 = 21.0
+const PEN_MIN: u64 = 3
+const PEN_MAX: u64 = 9
+
+/// The words in lines. `x` is where each place between two letters lies, counted along one endless line.
+pub struct Flow {
+    pub text: str = ""
+    pub ready: bool = false
+    /// The caret moved, so the view has to follow it.
+    pub fresh: bool = true
+    pub at: Vec<u64> = [0]
+    pub x: Vec<f32> = [0.0]
+    /// First and last place of each line, as numbers in `at`.
+    pub lines: Vec<(u64, u64)> = one_line()
+}
+
+fn one_line() -> Vec<(u64, u64)> { [(0, 0)] }
+
+pub fn pen_width() -> f32 { AI_W - 118.0 }
+
+/// Breaks measured text into lines at spaces, or inside a word that is longer than a line.
+pub fn flow_of(text: str, move at: Vec<u64>, move x: Vec<f32>, w: f32) -> Flow {
+    let lines: Vec<(u64, u64)> = []
+    let b: [u8] = text
+    let first: u64 = 0
+    let gap: u64 = 0
+    let i: u64 = 0
+    let last = at.len() - 1
+    while i < last {
+        let c = b[at[i]]
+        i += 1
+        if c == '\n' { lines.push((first, i)); first = i; gap = i; continue }
+        // A space may hang over the edge; the next word starts the new line.
+        if c == ' ' { gap = i; continue }
+        if x[i] - x[first] > w && i - first > 1 {
+            let cut = if gap > first { gap } else { i - 1 }
+            lines.push((first, cut))
+            first = cut
+            gap = cut
+        }
+    }
+    lines.push((first, last))
+    Flow { text: text.clone(), ready: true, at: move at, x: move x, lines: move lines }
+}
+
+/// Measures the words again if they changed. `host` is the window, 0 when there is none.
+pub fn App.reflow(mut s: App, host: u64) needs { ui.WindowHost } {
+    if s.clipboard != 0u32 && host != 0 { s.pen_clip(host) }
+    if s.pen.value != s.wish { s.pen.set(s.wish); let n = s.wish.len(); s.pen.select(n, n) }
+    let (a, b) = (s.pen.selection.start(), s.pen.selection.end())
+    let text = if s.pen_mark.len() > 0 { ui.field_splice(s.wish, a, b, s.pen_mark) } else { s.wish.clone() }
+    if !s.flow.ready || s.flow.text != text {
+        let line = ui.FieldLine {}
+        if host != 0 && text.len() > 0 { line.shape(text, host, ui.FieldFont { size: PEN_SIZE, face: 0u8 }) }
+        let at: Vec<u64> = []
+        let x: Vec<f32> = []
+        if line.bytes.len() > 1 && line.bytes.len() == line.x.len() && line.bytes[line.bytes.len() - 1] == text.len() { at = line.bytes.clone(); x = line.x.clone() } else {
+            at = [0]
+            x = [0.0]
+            let i: u64 = 0
+            let b: [u8] = text
+            while i < text.len() { i += 1; while i < b.len && b[i] >= 128u8 && b[i] < 192u8 { i += 1 }; at.push(i); x.push(text_w(text[0..i], PEN_SIZE)) }
+        }
+        s.flow = flow_of(text, move at, move x, pen_width())
+    }
+    if s.flow.fresh { s.flow.fresh = false; s.pen_follow() }
+}
+
+/// The line a place in the text is on, and how far along.
+pub fn Flow.spot(f: Flow, byte: u64) -> (u64, f32) {
+    let k: u64 = 0
+    while k + 1 < f.at.len() && f.at[k] < byte { k += 1 }
+    let line: u64 = 0
+    while line + 1 < f.lines.len() && f.lines[line + 1].0 <= k { line += 1 }
+    (line, f.x[k] - f.x[f.lines[line].0])
+}
+
+/// The place before or after this one.
+fn Flow.beside(f: Flow, byte: u64, on: bool) -> u64 {
+    let k: u64 = 0
+    while k + 1 < f.at.len() && f.at[k] < byte { k += 1 }
+    if on { f.at[std.num.min(k + 1, f.at.len() - 1)] } else if k > 0 { f.at[k - 1] } else { 0 }
+}
+
+/// The place in the text nearest to a point of a line.
+pub fn Flow.near(f: Flow, line: u64, x: f32) -> u64 {
+    let (a, b) = f.lines[std.num.min(line, f.lines.len() - 1)]
+    // The last place of a broken line is also the first of the next one, so it belongs there.
+    let end = if line + 1 < f.lines.len() && b > a { b - 1 } else { b }
+    let best = a
+    for k in a..end + 1 { if std.f32.abs(f.x[k] - f.x[a] - x) < std.f32.abs(f.x[best] - f.x[a] - x) { best = k } }
+    f.at[best]
+}
+
+pub fn App.pen_rows(s: App) -> u64 { std.num.clamp(s.flow.lines.len(), PEN_MIN, PEN_MAX) }
+
+/// The box: left, top, width and height.
+pub fn App.pen_box(s: App) -> (f32, f32, f32, f32) {
+    let f = s.frame()
+    let h = s.pen_rows().to_f32() * PEN_LINE + 24.0
+    (f.ai_x + 14.0, f.h - GAP - 38.0 - h, AI_W - 28.0, h)
+}
+
+/// Keeps the caret in view when there are more lines than fit.
+pub fn App.pen_follow(mut s: App) {
+    let (line, _) = s.flow.spot(s.pen.selection.caret + s.pen_mark.len())
+    let rows = s.pen_rows()
+    let most = s.flow.lines.len() - std.num.min(s.flow.lines.len(), rows)
+    if line < s.pen_top { s.pen_top = line }
+    if line >= s.pen_top + rows { s.pen_top = line + 1 - rows }
+    s.pen_top = std.num.min(s.pen_top, most)
+}
+
+/// Where in the text the pointer is.
+fn App.pen_at(s: App, x: f32, y: f32) -> u64 {
+    let (bx, by, _, _) = s.pen_box()
+    let row = std.num.max(std.f32.floor((y - by - 12.0) / PEN_LINE) + s.pen_top.to_f32(), 0.0).to_u64()
+    s.flow.near(row, x - bx - 14.0)
+}
+
+pub fn App.pen_press(mut s: App, x: f32, y: f32, clicks: u32, shift: bool) {
+    s.focus = 1u32
+    let at = s.pen_at(x, y)
+    if clicks >= 3u32 { s.pen.select_all() }
+    else if clicks == 2u32 && s.wish.len() > 0 { let w = ui.field_run(s.wish, at); s.pen.select(w.anchor, w.caret) }
+    else { let from = if shift { s.pen.selection.anchor } else { at }; s.pen.select(from, at) }
+}
+
+pub fn App.pen_drag(mut s: App, x: f32, y: f32) { let from = s.pen.selection.anchor; let at = s.pen_at(x, y); s.pen.select(from, at); s.flow.fresh = true }
+
+/// Whether the box uses a key. All others keep their meaning in the rest of the app.
+pub fn pen_wants(key: ui.KeyIn, mods: ui.Mods) -> bool {
+    match key {
+        .Left | .Right | .Up | .Down | .Home | .End | .Backspace | .Delete | .Enter => true
+        // Letters and spaces arrive as text. Taken here, a space does not start the music.
+        .Space => !mods.cmd && !mods.ctrl
+        .Char { ch } => if mods.cmd { ch == 97u32 || ch == 99u32 || ch == 118u32 || ch == 120u32 || ch == 122u32 || ch == 65u32 || ch == 90u32 } else { false }
+        _ => false
+    }
+}
+
+/// The start of the word before a place, or the end of the one after it.
+fn hop(text: str, from: u64, on: bool) -> u64 {
+    let b: [u8] = text
+    let i = from
+    if on {
+        while i < b.len && (b[i] == ' ' || b[i] == '\n') { i += 1 }
+        while i < b.len && b[i] != ' ' && b[i] != '\n' { i += 1 }
+    } else {
+        while i > 0 && (b[i - 1] == ' ' || b[i - 1] == '\n') { i -= 1 }
+        while i > 0 && b[i - 1] != ' ' && b[i - 1] != '\n' { i -= 1 }
+    }
+    i
+}
+
+fn App.pen_do(mut s: App, op: ui.FieldOperation, text: str) {
+    let _ = s.pen.apply_change(ui.FieldChange { operation: op, selection: s.pen.selection, text: text.clone(), time_ns: std.perf.now_ns() })
+    s.wish = s.pen.value.clone()
+}
+
+/// Puts words where the caret is, in place of what is chosen.
+pub fn App.pen_put(mut s: App, text: str) {
+    let (a, b) = (s.pen.selection.start(), s.pen.selection.end())
+    if text.contains("\n") || text.contains("\r") {
+        // The field underneath drops line breaks, so words with breaks are put in by hand.
+        let clean = text.replace("\r\n", "\n").replace("\r", "\n")
+        s.wish = ui.field_splice(s.wish, a, b, clean)
+        s.pen.undo_stack.remember(s.pen.value, s.pen.selection)
+        s.pen.value = s.wish.clone()
+        s.pen.rev += 1
+        s.pen.select(a + clean.len(), a + clean.len())
+        return
+    }
+    if text.len() > 0 { s.pen_do(.Type, text) }
+}
+
+/// One key in the box. Returns true when the words should be sent.
+pub fn App.pen_key(mut s: App, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    let sel = s.pen.selection
+    let (a, b) = (sel.start(), sel.end())
+    let (line, x) = s.flow.spot(sel.caret)
+    let (first, last) = s.flow.lines[line]
+    let edge = if line + 1 < s.flow.lines.len() && last > first { s.flow.at[last - 1] } else { s.flow.at[last] }
+    let to: Option<u64> = .None
+    match key {
+        // The Mac hands a space over as a key and letters as text.
+        .Space => s.pen_put(" ")
+        .Enter => { if !mods.shift && !mods.opt { return true }; s.pen_put("\n") }
+        .Backspace => { if a == b { if mods.cmd { s.pen.select(s.flow.at[first], a) } else if mods.opt { s.pen.select(hop(s.wish, a, false), a) } }; s.pen_do(.Backspace, "") }
+        .Delete => s.pen_do(.ForwardDelete, "")
+        .Left => to = .Some(if mods.cmd { s.flow.at[first] } else if mods.opt { hop(s.wish, sel.caret, false) } else if a != b && !mods.shift { a } else { s.flow.beside(sel.caret, false) })
+        .Right => to = .Some(if mods.cmd { edge } else if mods.opt { hop(s.wish, sel.caret, true) } else if a != b && !mods.shift { b } else { s.flow.beside(sel.caret, true) })
+        .Up => to = .Some(if mods.cmd || line == 0 { 0 } else { s.flow.near(line - 1, x) })
+        .Down => to = .Some(if mods.cmd || line + 1 >= s.flow.lines.len() { s.wish.len() } else { s.flow.near(line + 1, x) })
+        .Home => to = .Some(s.flow.at[first])
+        .End => to = .Some(edge)
+        .Char { ch } => match ch | 32u32 {
+            97u32 => s.pen.select_all()
+            99u32 => s.clipboard = 1u32
+            120u32 => if a != b { s.clip_words = s.pen.selected(); s.clipboard = 3u32; s.pen_do(.Cut, "") }
+            118u32 => s.clipboard = 2u32
+            _ => s.pen_do(if mods.shift { .Redo } else { .Undo }, "")
+        }
+        _ => {}
+    }
+    if to is .Some(t) { s.pen.select(if mods.shift { sel.anchor } else { t }, t) }
+    s.flow.fresh = true
+    false
+}
+
+/// Copying and pasting, which need the window.
+pub fn App.pen_clip(mut s: App, host: u64) needs { ui.WindowHost } {
+    let ask = s.clipboard
+    s.clipboard = 0u32
+    if ask == 1u32 && !s.pen.selection.empty() { s.clip_words = s.pen.selected() }
+    if ask == 3u32 || (ask == 1u32 && !s.pen.selection.empty()) { let b: [u8] = s.clip_words; let _ = ui.WindowHost.clipboard_write(host, b) }
+    if ask == 2u32 {
+        let room = Vec.filled<u8>(65536, 0u8)
+        let n = ui.WindowHost.clipboard_read(host, mut room)
+        if n > 0 && n <= room.len() { s.pen_put(ui.field_decode(room, n)) }
+    }
+}
+
+/// The words, the chosen part and the caret.
+pub fn Scene.pen(mut o: Scene, s: App, hint: str) {
+    let (bx, by, w, h) = s.pen_box()
+    let x = bx + 14.0
+    let y = by + 12.0
+    o.hit(.Pen, bx, by, w - 66.0, h)
+    let rows = s.pen_rows()
+    let marking = s.pen_mark.len() > 0
+    let a = s.pen.selection.start() + (if marking { s.pen_mark.len() } else { 0 })
+    let b = if marking { a } else { s.pen.selection.end() }
+    for r in 0..rows {
+        let i = s.pen_top + r
+        if i >= s.flow.lines.len() { break }
+        let (p, q) = s.flow.lines[i]
+        let ly = y + r.to_f32() * PEN_LINE
+        if s.pen_on && b > a && s.flow.at[q] > a && s.flow.at[p] < b {
+            let x0 = if a > s.flow.at[p] { s.flow.spot(a).1 } else { 0.0 }
+            let x1 = if b < s.flow.at[q] { s.flow.spot(b).1 } else { s.flow.x[q] - s.flow.x[p] }
+            o.put(K_FLAT, x + x0, ly, std.num.max(x1 - x0, 3.0), PEN_LINE - 1.0, 0x5CF2D6u32, 0.3, [3.0, 0.0, 0.0, 0.0], 0u32)
+        }
+        o.say(s.flow.text[s.flow.at[p]..s.flow.at[q]].trim_end(), x, ly, pen_width() + 10.0, PEN_SIZE, 0u8, INK, 0u8)
+    }
+    if s.flow.text.len() == 0 { let lines = wrap(hint, PEN_SIZE, pen_width()); for k in 0..std.num.min(lines.len(), rows) { o.say(lines[k], x, y + k.to_f32() * PEN_LINE, pen_width() + 10.0, PEN_SIZE, 0u8, 0x8B979Cu32, 0u8) } }
+    let blink = since(std.perf.now_ns(), s.pen_ns) / 530000000 % 2 == 0
+    if s.pen_on && a == b && blink {
+        let (line, cx) = s.flow.spot(a)
+        if line >= s.pen_top && line < s.pen_top + rows { o.put(K_FLAT, x + cx - 0.8, y + (line - s.pen_top).to_f32() * PEN_LINE + 1.0, 1.8, PEN_LINE - 3.0, 0x5CF2D6u32, 1.0, [0.9, 0.0, 0.0, 0.0], 0u32) }
+    }
+    // More lines above or below than fit.
+    let all = s.flow.lines.len()
+    if all > rows {
+        let track = h - 16.0
+        o.put(K_FLAT, bx + w - 72.0, by + 8.0 + track * s.pen_top.to_f32() / all.to_f32(), 3.0, track * rows.to_f32() / all.to_f32(), 0xFFFFFFu32, 0.35, [1.5, 0.0, 0.0, 0.0], 0u32)
+    }
+}

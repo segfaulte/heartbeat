@@ -1,0 +1,228 @@
+namespace seahawk.dsp
+
+struct Rig { out: Vec<f32>, vs: Vec<Voice>, fx: Vec<f32>, meter: Vec<f32>, scope: Vec<f32>, ck: Clock }
+
+fn rig() -> Rig {
+    Rig {
+        out: Vec.filled<f32>(1024, 0.0), vs: Vec.filled<Voice>(VOICES, Voice {}), fx: Vec.filled<f32>(FX_LEN, 0.0)
+        meter: Vec.filled<f32>(TRACKS + 2, 0.0), scope: Vec.filled<f32>(1024, 0.0)
+        ck: Clock { playing: 1u32 }
+    }
+}
+
+/// One channel of every kind, and nothing else.
+fn chans() -> Vec<Chan> {
+    let v: Vec<Chan> = []
+    for k in 0..KINDS { v.push(Chan { kind: k }) }
+    v
+}
+
+test "every instrument makes bounded sound and no allocation" {
+    let g = rig()
+    let cs = chans()
+    for t in 0..cs.len().to_u32() {
+        if t == 5u32 || t == K_CLIP { continue }
+        for i in 0..TRACKS + 2 { g.meter[i] = 0.0 }
+        let song: [Ev; 2] = [Ev { at: 0u32, len: 96u32, ch: t }, Ev { at: 24u32, len: 12u32, ch: t, key: 64u32, vel: 1.0, art: 4u32 }]
+        g.ck.tick = 0.0
+        g.ck.fresh = 1u32
+        g.ck.was_playing = 0u32
+        let top: f32 = 0.0
+        let before = std.perf.heap_allocs()
+        for _ in 0..60u64 {
+            sh_render(mut g.out, mut g.ck, mut g.vs, mut g.fx, song, [], cs, [], [], [], mut g.meter, mut g.scope)
+            for x in g.out {
+                assert x >= -1.0 && x <= 1.0
+                if x > top { top = x }
+            }
+        }
+        assert std.perf.heap_allocs() == before
+        assert top > 0.02
+        assert g.meter[t.to_u64()] > 0.02
+    }
+}
+
+test "horns hold their pitch, and a hard note is brighter than a soft one" {
+    for kind in [K_BRASS, K_REED] {
+        let bright: [f32; 2] = [0.0; 2]
+        for hard in 0..2u64 {
+            let g = rig()
+            let cs = [Chan { kind, p3: 0.0, p4: 0.0, p1: 0.0, p6: 0.0 }]
+            let song: [Ev; 1] = [Ev { at: 0u32, len: 380u32, ch: 0u32, key: 57u32, vel: if hard == 1 { 1.0 } else { 0.35 } }]
+            let wave: Vec<f32> = []
+            for _ in 0..80u64 {
+                sh_render(mut g.out, mut g.ck, mut g.vs, mut g.fx, song, [], cs, [], [], [], mut g.meter, mut g.scope)
+                for i in 0..512u64 { wave.push(g.out[i * 2]) }
+            }
+            // Strength of the wanted pitch, of its neighbours a half step away, and of the sixth harmonic.
+            let mags: [f32; 4] = [0.0; 4]
+            let hz: [f32; 4] = [220.0, 207.65, 233.08, 1320.0]
+            for k in 0..4u64 {
+                let re: f32 = 0.0
+                let im: f32 = 0.0
+                for i in 20000..40000u64 { let w = (i.to_f32() * hz[k] / 48000.0) % 1.0 * 6.2831853; re += wave[i] * std.f32.cos(w); im += wave[i] * std.f32.sin(w) }
+                mags[k] = std.f32.sqrt(re * re + im * im)
+            }
+            assert mags[0] > mags[1] * 5.0 && mags[0] > mags[2] * 5.0
+            bright[hard] = mags[3] / mags[0]
+        }
+        assert bright[1] > bright[0] * 1.5
+    }
+}
+
+test "a tempo change moves the song faster from its bar on" {
+    let g = rig()
+    let cs = [Chan { kind: 0u32 }]
+    let song: [Ev; 2] = [Ev { at: 0u32, ch: TEMPO, vel: 1.0 }, Ev { at: 192u32, ch: TEMPO, vel: 2.0 }]
+    g.ck.loop_to = 3840u32
+    // One second at 120 is 192 ticks, and the next one covers twice as many.
+    for _ in 0..94u64 { sh_render(mut g.out, mut g.ck, mut g.vs, mut g.fx, song, [], cs, [], [], [], mut g.meter, mut g.scope) }
+    for _ in 0..94u64 { sh_render(mut g.out, mut g.ck, mut g.vs, mut g.fx, song, [], cs, [], [], [], mut g.meter, mut g.scope) }
+    assert g.ck.tick > 570.0 && g.ck.tick < 582.0
+}
+
+test "the loop wraps and replays its notes" {
+    let g = rig()
+    let cs = chans()
+    let song: [Ev; 2] = [Ev { at: 0u32, ch: 0u32 }, Ev { at: 192u32, ch: 1u32 }]
+    // 2 s per bar at 120 bpm: 188 blocks of 512 is just over one bar.
+    for _ in 0..188u64 { sh_render(mut g.out, mut g.ck, mut g.vs, mut g.fx, song, [], cs, [], [], [], mut g.meter, mut g.scope) }
+    assert g.ck.tick < 10.0
+    assert g.ck.cursor == 1u32
+}
+
+test "electronic instruments stay bounded with every knob at its ends" {
+    for kind in K_SUPER..K_CLIP {
+        for full in 0..2u64 {
+            for one in 0..8u64 {
+                let g = rig()
+                let k: [f32; 8] = [if full == 1 { 1.0 } else { 0.0 }; 8]
+                k[one] = 1.0 - k[one]
+                let cs = [Chan { kind, p0: k[0], p1: k[1], p2: k[2], p3: k[3], p4: k[4], p5: k[5], p6: k[6], p7: k[7] }]
+                let song: [Ev; 4] = [Ev { at: 0u32, len: 60u32, ch: 0u32, key: 24u32, vel: 1.0 }, Ev { at: 40u32, len: 40u32, ch: 0u32, key: 100u32, vel: 1.0 }, Ev { at: 48u32, ch: SWEEP, vel: 1.0 }, Ev { at: 96u32, ch: SWEEP, vel: -1.0 }]
+                for _ in 0..90u64 {
+                    sh_render(mut g.out, mut g.ck, mut g.vs, mut g.fx, song, [], cs, [], [], [], mut g.meter, mut g.scope)
+                    for x in g.out { assert x >= -1.0 && x <= 1.0 }
+                }
+                // Nothing in a voice has run away.
+                for v in g.vs { assert v.z0 > -1000.0 && v.z0 < 1000.0 && v.z2 > -1000.0 && v.z2 < 1000.0 }
+            }
+        }
+    }
+}
+
+test "every effect stays bounded and alive with its dials at their ends, and leaves nothing behind" {
+    let g = rig()
+    for kind in 1u32..EFFECTS {
+        for ends in 0..6u64 {
+            // Each effect gets half of the one-dial ends, to keep this quick.
+            if ends > 0 && ends < 5 && (kind.to_u64() + ends) % 2 == 0 { continue }
+            g.ck.tick = 0.0
+            g.ck.fresh = 1u32
+            g.ck.was_playing = 0u32
+            let on: [f32; 4] = [0.0; 4]
+            for i in 0..4u64 { on[i] = if ends == 0 { 0.0 } else if ends == 5 || ends == i + 1 { 1.0 } else { 0.3 } }
+            let fxs: [Stage; 2] = [Stage { kind, a: on[0], b: on[1], c: on[2], d: on[3] }, Stage { kind, a: on[0], b: on[1], c: on[2], d: on[3] }]
+            let cs = [Chan { kind: K_SUPER, fx_n: 1u32 }, Chan { kind: K_GUITAR, p3: 1.0, fx_n: 2u32, fx_pre: 1u32 }]
+            let song: [Ev; 4] = [Ev { at: 0u32, len: 96u32, ch: 0u32, key: 60u32 }, Ev { at: 0u32, len: 96u32, ch: 0u32, key: 67u32 }, Ev { at: 30u32, len: 60u32, ch: 0u32, key: 30u32, vel: 1.0 }, Ev { at: 12u32, len: 96u32, ch: 1u32, key: 45u32, vel: 1.0 }]
+            g.ck.mix_at = 1u32
+            g.ck.mix_n = 1u32
+            let top: f32 = 0.0
+            let before = std.perf.heap_allocs()
+            for _ in 0..30u64 {
+                sh_render(mut g.out, mut g.ck, mut g.vs, mut g.fx, song, [], cs, fxs, [], [], mut g.meter, mut g.scope)
+                for x in g.out { assert x >= -1.0 && x <= 1.0; top = std.num.max(top, x) }
+            }
+            assert std.perf.heap_allocs() == before
+            for i in RACK..RACK + 2 * STAGES * STATE { assert g.fx[i] > -100000.0 && g.fx[i] < 1000000.0 }
+            // A filter that is shut may well be silent, and so may a mix with every band turned down.
+            if ends != 5 && !(kind >= E_LOW && kind <= E_BAND) && !(kind == E_TONE && ends == 0) { assert top > 0.01 }
+        }
+    }
+}
+
+test "an effect at zero mix changes nothing, and an echo comes back in time" {
+    let waves: Vec<Vec<f32>> = []
+    for k in 0..3u32 {
+        let g = rig()
+        let fxs: [Stage; 1] = [if k == 2u32 { Stage { kind: E_ECHO, a: 0.8, b: 0.75, c: 0.3, d: 0.1 } } else { Stage { kind: E_FUZZ, mix: 0.0 } }]
+        let cs = [Chan { kind: K_SUPER, p5: 0.0, p6: 0.0, fx_n: if k == 0u32 { 0u32 } else { 1u32 } }]
+        let song: [Ev; 1] = [Ev { at: 0u32, len: 12u32, ch: 0u32, key: 60u32 }]
+        let wave: Vec<f32> = []
+        for _ in 0..110u64 { sh_render(mut g.out, mut g.ck, mut g.vs, mut g.fx, song, [], cs, fxs, [], [], mut g.meter, mut g.scope); for i in 0..512u64 { wave.push(g.out[i * 2]) } }
+        waves.push(move wave)
+    }
+    for i in 0..waves[0].len() { assert std.f32.abs(waves[0][i] - waves[1][i]) < 0.0005 }
+    // At 120 a dotted eighth is 18000 samples.
+    let there: f32 = 0.0
+    let gap: f32 = 0.0
+    for i in 18200..24000u64 { there = std.num.max(there, std.f32.abs(waves[2][i])) }
+    for i in 14000..17500u64 { gap = std.num.max(gap, std.f32.abs(waves[2][i])) }
+    assert there > 0.05 && gap < there * 0.3
+}
+
+test "pads change the mix while they are held, let go cleanly and allocate nothing" {
+    let cs = [Chan { kind: K_SUPER }]
+    let song: [Ev; 1] = [Ev { at: 0u32, len: 9600u32, ch: 0u32, key: 57u32, vel: 0.9 }]
+    for k in 1u32..PUNCHES.to_u32() {
+        let g = rig()
+        let calm = rig()
+        let before = std.perf.heap_allocs()
+        let apart: f32 = 0.0
+        let held: f32 = 0.0
+        for n in 0..260u64 {
+            let live: [Ev; 1] = [Ev { at: 0u32, len: 0u32, ch: PUNCH, key: k, vel: if n < 140 { 0.7 } else { 0.0 }, art: 1u32 }]
+            sh_render(mut g.out, mut g.ck, mut g.vs, mut g.fx, song, if n == 60 || n == 140 { live[0..1] } else { live[0..0] }, cs, [], [], [], mut g.meter, mut g.scope)
+            sh_render(mut calm.out, mut calm.ck, mut calm.vs, mut calm.fx, song, [], cs, [], [], [], mut calm.meter, mut calm.scope)
+            for i in 0..1024u64 {
+                assert g.out[i] >= -1.0 && g.out[i] <= 1.0
+                let d = std.f32.abs(g.out[i] - calm.out[i])
+                if n < 60 { assert d < 0.0001 }
+                if n > 70 && n < 140 { apart = std.num.max(apart, d) }
+                if k == P_CUT && n > 70 && n < 140 { held = std.num.max(held, std.f32.abs(g.out[i])) }
+            }
+        }
+        assert apart > 0.02
+        assert held < 0.01
+        assert std.perf.heap_allocs() == before
+    }
+}
+
+test "a recording plays from its bar, also when the song starts in the middle of it" {
+    let cs = [Chan { kind: K_CLIP, p0: 0.5, p1: 0.0, p2: 1.0, p3: 0.0, p4: 0.0, p5: 0.0, p6: 0.0, p7: 0.0 }]
+    let smp = Vec.filled<f32>(96000, 0.0)
+    for i in 0..96000u64 { smp[i] = std.f32.sin(i.to_f32() * 0.05) * 0.5 }
+    let cuts = [Cut { id: 7u32, from: 0u32, len: 96000u32 }]
+    let song: [Ev; 1] = [Ev { at: 48u32, len: 384u32, ch: 0u32, key: 7u32, vel: 0.8 }]
+    for from in [0.0f64, 200.0f64] {
+        let g = rig()
+        g.ck.tick = from
+        let first: f32 = 0.0
+        let top: f32 = 0.0
+        for n in 0..60u64 {
+            sh_render(mut g.out, mut g.ck, mut g.vs, mut g.fx, song, [], cs, [], cuts, smp, mut g.meter, mut g.scope)
+            for x in g.out { if n < 8 { first = std.num.max(first, std.f32.abs(x)) }; top = std.num.max(top, std.f32.abs(x)) }
+        }
+        assert top > 0.05
+        assert (first > 0.02) == (from > 1.0)
+    }
+}
+
+test "a note that falls on the kick is heard at once, and the pump still pushes away what was sounding" {
+    let cs = [Chan { kind: K_SUPER }, Chan { kind: 0u32, vol: 0.0 }]
+    // The kick comes with the note, then half a beat after it; without the pump, then with it.
+    let tops: [f32; 4] = [0.0f32; 4]
+    for k in 0..4u64 {
+        let song: [Ev; 2] = [Ev { at: 0u32, len: 200u32, ch: 0u32, key: 57u32, vel: 0.9 }, Ev { at: if k < 2 { 0u32 } else { 48u32 }, len: 24u32, ch: 1u32, key: 60u32, vel: 0.9 }]
+        let g = rig()
+        g.ck.duck = if k % 2 == 1 { 0.92 } else { 0.0 }
+        for n in 0..60u64 {
+            let before = g.ck.tick
+            sh_render(mut g.out, mut g.ck, mut g.vs, mut g.fx, song, [], cs, [], [], [], mut g.meter, mut g.scope)
+            let look = if k < 2 { before < 3.0 } else { before > 48.0 && before < 52.0 }
+            if look { for x in g.out { tops[k] = std.num.max(tops[k], std.f32.abs(x)) } }
+        }
+    }
+    assert tops[1] > tops[0] * 0.6
+    assert tops[3] < tops[2] * 0.5
+}

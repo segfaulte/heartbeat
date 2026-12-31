@@ -1,0 +1,230 @@
+/// Changes to the whole song. Most are worked out here and heard at once. A new style
+/// needs a new arrangement, and that is written by the AI.
+namespace seahawk
+
+pub const G_TEMPO: u32 = 0u32
+pub const G_GROOVE: u32 = 1u32
+pub const G_DRUMS: u32 = 2u32
+pub const G_COLOR: u32 = 3u32
+pub const G_SPACE: u32 = 4u32
+pub const G_STYLE: u32 = 5u32
+pub const GLOBES: [str; 6] = ["Tempo", "Groove", "Drums", "Color", "Space", "Restyle"]
+const ASKS: [str; 6] = ["How fast should it move?", "How should it swing?", "What should drive it?", "What color should it have?", "How much room should it have?", "What should this song become?"]
+const HINTS: [str; 6] = [
+    "Click one to hear the whole song that way. The notes stay as they are."
+    "Click one to hear the whole song that way. Bars with a swing of their own keep it."
+    "Each is a beat with its own kit. It plays wherever your drums play now. Rolls and builds stay."
+    "One set of effects over everything you hear. Click one to hear it."
+    "How far the kick pushes the rest away, and how long echoes and rooms ring."
+    "These need a new arrangement, so the agent rewrites the song around your melodies. Undo brings the old one back."
+]
+
+/// Moves every tuned note, every chord and the key itself, by the shortest way.
+pub fn Song.to_key(mut s: Song, root: u32) {
+    let by = ((root + 12u32 - s.root) % 12u32).to_i32()
+    if by > 6 { by -= 12 }
+    if by == 0 { return }
+    s.lift(by)
+    s.root = root % 12u32
+}
+
+fn Song.lift(mut s: Song, by: i32) {
+    for i in 0..s.notes.len() {
+        let n = s.notes[i]
+        if s.tracks[n.ch.to_u64()].drums() { continue }
+        if n.key < CLIP { n.key = std.num.clamp(n.key.to_i32() + by, 12, 108).to_u32() }
+        s.notes[i] = n
+    }
+    for i in 0..s.changes.len() { s.changes[i].name = moved_chord(s.changes[i].name, by) }
+}
+
+/// A chord symbol with its root, and its bass if it has one, moved by `by` half steps.
+fn moved_chord(name: str, by: i32) -> str {
+    let out = ""
+    let halves = name.split("/")
+    for i in 0..halves.len() {
+        let h = halves[i].clone()
+        if i > 0 { out.push("/") }
+        let b: [u8] = h
+        let home: [i32; 7] = [9, 11, 0, 2, 4, 5, 7]
+        if b.len == 0 || b[0] < 'A' || b[0] > 'G' { out.push(h); continue }
+        let pc = home[(b[0] - 'A').to_u64()]
+        let k: u64 = 1
+        if b.len > 1 && b[1] == '#' { pc += 1; k = 2 } else if b.len > 1 && b[1] == 'b' { pc -= 1; k = 2 }
+        out.push(FLAT_NAMES[((pc + by + 24) % 12).to_u64()])
+        out.push(h[k..h.len()])
+    }
+    out
+}
+
+/// A key moved from one scale to another on the same root. One between the steps stays where it is.
+fn turned(old: [u32; 7], new: [u32; 7], root: u32, key: u32) -> u32 {
+    let pc = (key + 12u32 - root) % 12u32
+    for i in 0..7u64 { if old[i] == pc { return key + new[i] - old[i] } }
+    key
+}
+
+/// Gives the song another scale on the same root: each note keeps its step in the scale, so the tunes keep their shape.
+pub fn Song.to_scale(mut s: Song, scale: u32) {
+    let old: [u32; 7] = SCALES[s.scale.to_u64()]
+    let new: [u32; 7] = SCALES[scale.to_u64()]
+    let root = s.root
+    for i in 0..s.notes.len() {
+        let n = s.notes[i]
+        if s.tracks[n.ch.to_u64()].drums() { continue }
+        if n.key < CLIP { n.key = std.num.clamp(turned(old, new, root, n.key), 12u32, 108u32) }
+        s.notes[i] = n
+    }
+    for i in 0..s.changes.len() {
+        let .Some(c) = Chord.read(s.changes[i].name) else { continue }
+        let r = turned(old, new, root, c.root + 48u32) % 12u32
+        let third = if c.tones.len() > 1 { (turned(old, new, root, c.root + 48u32 + c.tones[1] % 12u32) + 12u32 - r) % 12u32 } else { 7u32 }
+        let fifth = (turned(old, new, root, c.root + 55u32) + 12u32 - r) % 12u32
+        s.changes[i].name = "${FLAT_NAMES[r.to_u64()]}${if fifth == 6u32 && third == 3u32 { "dim" } else if fifth == 8u32 && third == 4u32 { "aug" } else if third == 3u32 { "m" } else if third == 5u32 { "sus4" } else if third == 2u32 { "sus2" } else { "" }}"
+    }
+    s.scale = scale
+}
+
+fn new_take(name: str, why: str, move song: Song) -> Take { Take { name: name.clone(), why: why.clone(), song: move song } }
+
+/// A choice that only the AI can make real. `ask` is what it is told.
+fn styled(s: Song, name: str, why: str, ask: str) -> Take { Take { name: name.clone(), why: why.clone(), song: s.clone(), ask: ask.clone() } }
+
+/// What one of these controls offers. The first one is always the song as it is.
+pub fn Song.globes(s: Song, which: u32) -> Vec<Take> {
+    let out: Vec<Take> = []
+    if which != G_STYLE { out.push(new_take("As it is", "", s.clone())) }
+    match which {
+        G_TEMPO => {
+            let set: [(str, str, f32, u32); 6] = [
+                ("Slowed", "Slower, like a record under a thumb", 0.82, 0u32)
+                ("A touch slower", "More room between the hits", 0.95, 0u32)
+                ("A touch faster", "A little more push", 1.05, 0u32)
+                ("Sped up", "Faster, all sugar", 1.2, 0u32)
+                ("Half time", "The drums play half as fast under the same tune", 1.0, 2u32)
+                ("Double time", "Drums and bass run twice as fast", 1.0, 1u32)
+            ]
+            for q in set {
+                let n = s.clone()
+                n.bpm = std.num.clamp(std.f32.round(s.bpm * q.2), 40.0, 320.0)
+                n.time = q.3
+                out.push(new_take(q.0, if q.2 != 1.0 { "${n.bpm.to_i32()} BPM. ${q.1}." } else { "${q.1}." }, move n))
+            }
+            out.push(styled(s, "House", "122 to 126, four on the floor", "Rework the whole song as house at about 124 BPM."))
+            out.push(styled(s, "Drum and bass", "174, with breakbeats and a rolling bass", "Rework the whole song as drum and bass at 174 BPM."))
+        }
+        G_GROOVE => {
+            let set: [(str, str, f32, f32, f32); 8] = [
+                ("Straight", "Everything exactly on the grid", 0.0, 0.0, 0.0)
+                ("Light swing", "Just enough to nod to", 0.3, 0.0, 0.05)
+                ("House shuffle", "The off-beats lean back, like classic Chicago", 0.5, 0.05, 0.08)
+                ("Two-step", "Deep swing, like UK garage", 0.62, 0.0, 0.14)
+                ("Triplet roll", "Every pair of notes becomes a triplet", 0.67, 0.0, 0.0)
+                ("Behind the beat", "The band drags its feet behind the drums", 0.2, 0.7, 0.2)
+                ("Human hands", "No two hits quite the same", 0.08, 0.1, 0.55)
+                ("Drunk", "Late, loose and leaning", 0.4, 0.45, 0.95)
+            ]
+            for q in set {
+                let n = s.clone()
+                n.groove(q.2, q.3, q.4)
+                out.push(new_take(q.0, "${q.1}.", move n))
+            }
+        }
+        G_DRUMS => {
+            for k in kits() {
+                let n = s.clone()
+                n.to_kit(k, 7u32)
+                out.push(new_take(k.name, "${k.why}.", move n))
+            }
+        }
+        G_COLOR => {
+            let set: [(str, str, Vec<Part>); 11] = [
+                ("Clean", "Nothing in the way", [])
+                ("Warm tape", "Round, glued and a little worn", [part(8u32, [0.4, 0.3]), part(18u32, [0.25, 0.6])])
+                ("Late night vinyl", "Dusty, soft and slow to focus", [part(8u32, [0.65, 0.75]), part(21u32, [0.55, 0.52, 0.36]), part(9u32, [0.12, 0.3])])
+                ("Club system", "Big lows, crisp tops, everything forward", [part(18u32, [0.45, 0.5]), part(21u32, [0.6, 0.46, 0.6])])
+                ("Tube heat", "Driven until it glows", [part(7u32, [0.6, 0.8]), part(18u32, [0.3, 0.6])])
+                ("Wide dream", "Spread out and shimmering", [part(22u32, [0.6, 0.5]), part(5u32, [0.25, 0.2]), part(15u32, [0.16, 0.8, 0.7, 0.0])])
+                ("Old radio", "Small, thin and far away", [part(12u32, [0.48, 0.2]), part(11u32, [0.7, 0.25]), part(7u32, [0.6, 0.9])])
+                ("Underwater", "The party upstairs, from the pool", [part(11u32, [0.42, 0.3, 0.12, 0.3]), part(5u32, [0.5, 0.2])])
+                ("Crushed", "An old game console", [part(9u32, [0.4, 0.62])])
+                ("Jet", "A slow sweep through everything", [part(17u32, [0.6, 0.12, 0.6])])
+                ("Breathing filter", "Opens and closes every four bars", [part(11u32, [0.72, 0.3, 0.5, 0.17])])
+            ]
+            for q in set {
+                let n = s.clone()
+                n.looks = if q.2.is_empty() { [] } else { [Layer { name: q.0.clone(), parts: q.2.clone() }] }
+                out.push(new_take(q.0, "${q.1}.", move n))
+            }
+        }
+        G_SPACE => {
+            let set: [(str, str, f32, f32, f32, f32); 6] = [
+                ("Dry and close", "Right in front of you", 0.25, 0.15, 0.25, 0.35)
+                ("Small club", "Tight, with a push from the kick", 0.5, 0.3, 0.4, 1.0)
+                ("Big room", "A hall full of people", 0.6, 0.4, 0.75, 1.35)
+                ("Cathedral", "Long tails that melt together", 0.35, 0.5, 1.0, 1.9)
+                ("Endless echoes", "Repeats that keep going", 0.45, 0.8, 0.7, 1.3)
+                ("Heavy pump", "The kick pushes everything away", 0.92, 0.4, 0.6, 1.1)
+            ]
+            for q in set {
+                let n = s.clone()
+                n.duck = q.2; n.echo = q.3; n.room = q.4
+                for i in 0..n.tracks.len() { n.tracks[i].rev = unit(n.tracks[i].rev * q.5); if q.3 > 0.7 { if !n.tracks[i].drums() { n.tracks[i].dly = std.num.max(n.tracks[i].dly, 0.25) } } }
+                out.push(new_take(q.0, "${q.1}.", move n))
+            }
+        }
+        _ => {
+            let set: [(str, str); 12] = [
+                ("Festival anthem", "Wide supersaws, a long build and a huge drop"), ("Melodic techno", "Hypnotic, dark and patient")
+                ("Drum and bass", "174 with rolling breaks"), ("Deep house", "Warm chords and an easy groove")
+                ("Dubstep", "Half time, growls and holes"), ("Trap", "Sliding 808 and rolling hats")
+                ("Synthwave", "Neon, gated drums, a night drive"), ("UK garage", "Skippy drums and organ bass")
+                ("Lo-fi beats", "Dusty, slow and sleepy"), ("Orchestral trailer", "Strings, brass and thunder")
+                ("Ambient", "No drums, only air"), ("Metalcore", "Low riffs and a breakdown")
+            ]
+            for q in set { out.push(styled(s, q.0, "${q.1}.", "Turn the whole song into ${q.0.lower()}: ${q.1.lower()}.")) }
+        }
+    }
+    out
+}
+
+/// What the AI is asked for a new style.
+pub fn style_wish(ask: str) -> str {
+    "${ask.trim()} Write a new arrangement of the whole song in that style: tempo, groove, drums, bass, chords, instruments, effects and form can all change, and channels that do not fit can go. Keep the main tune and hook recognisable, moved to sounds and rhythms that suit the style, so that it is clearly the same song in new clothes. Answer with \"do\", not with takes or hooks."
+}
+
+/// Opens the choices of one control.
+pub fn App.globe_open(mut s: App, which: u32) {
+    if s.song.used() == 0u32 && which == G_STYLE { s.chat = true; s.focus = 1u32; s.note("Tell the chat what kind of song you want", false); return }
+    if s.takes.on {
+        // Going from one control to the next keeps what was chosen with the first.
+        if s.takes.kind != PICK_GLOBE { return }
+        if s.takes.globe == which { s.globe_keep(); return }
+        s.globe_keep()
+    }
+    let list = s.song.globes(which)
+    s.pop.on = false
+    s.setup = false
+    s.takes = Takes { on: true, kind: PICK_GLOBE, globe: which, title: ASKS[which.to_u64()].clone(), said: HINTS[which.to_u64()].clone(), list: move list, base: s.song.clone() }
+    s.takes.at = if which == G_STYLE { SAME } else { 0 }
+    s.more = ""
+}
+
+/// Closes the window and keeps the choice that is heard.
+fn App.globe_keep(mut s: App) {
+    let old = s.takes.base.clone()
+    let now = s.song.clone()
+    if now != old { s.undo.push(old); s.redo.clear() }
+    s.takes_close(move now)
+}
+
+/// The dials that go with the choices, as (action, name).
+pub fn globe_dials(which: u32) -> Vec<(Act, str)> {
+    match which {
+        G_TEMPO => [(.Bpm, "BPM")]
+        G_GROOVE => [(.Swing, "Swing"), (.Lay, "Lay back"), (.Loose, "Loose")]
+        G_COLOR => [(.Look, "Amount"), (.Master { i: 0u32 }, "Loudness")]
+        G_SPACE => [(.Master { i: 1u32 }, "Pump"), (.Master { i: 2u32 }, "Echo"), (.Master { i: 3u32 }, "Room")]
+        _ => []
+    }
+}

@@ -1,0 +1,127 @@
+/// Ready-made drums: a beat and the kit that belongs to it. Each goes under the hook and lead of a new song,
+/// or takes over the drums of a finished one wherever they play.
+namespace seahawk
+
+pub struct Kit { pub name: str, pub why: str, pub beat: u64, pub kit: [str; 3], pub extra: str, pub lo: f32, pub hi: f32, pub words: str }
+
+fn kit(name: str, why: str, beat: u64, a: str, b: str, c: str, extra: str, lo: f32, hi: f32, words: str) -> Kit {
+    Kit { name: name.clone(), why: why.clone(), beat, kit: [a.clone(), b.clone(), c.clone()], extra: extra.clone(), lo, hi, words: words.clone() }
+}
+
+/// Kick, snare and hats of each, and a second drum for a new song. `lo` and `hi` are the tempos it is at home in,
+/// `words` the kinds of song.
+pub fn kits() -> Vec<Kit> {
+    [
+        kit("House", "Kick on every beat, clap on two and four, open hats in between", 0, "909 kick", "909 clap", "909 hats", "", 112.0, 132.0, "house disco club dance pop")
+        kit("Techno", "A deep punch and dry hats that never let up", 1, "Deep punch", "808 clap", "Crisp hats", "", 124.0, 150.0, "techno melodic trance hypnotic dark")
+        kit("Festival", "Huge kick, big clap, room for the drop", 2, "Festival kick", "Big clap", "909 hats", "", 122.0, 142.0, "festival anthem big room trance edm")
+        kit("Afro", "Rolling congas, a rim click and a shaker", 3, "Dusty thud", "Rim click", "Soft shaker", "Congas", 100.0, 128.0, "afro latin tropical organic jungle forest amapiano")
+        kit("Garage", "Skips over the third beat, tight and swung", 4, "909 kick", "Tight snare", "Crisp hats", "", 124.0, 140.0, "garage two-step 2-step uk")
+        kit("Breakbeat", "A chopped break with ghost notes on the snare", 5, "Dusty thud", "Breakbeat snare", "909 hats", "", 96.0, 142.0, "break big beat funk rave jungle")
+        kit("Dubstep", "Half as fast as it feels, with a snare like a door", 6, "Deep punch", "Festival snare", "Crisp hats", "", 134.0, 152.0, "dubstep bass riddim brostep")
+        kit("Drum and bass", "Two kicks, two snares, full speed ahead", 7, "Deep punch", "Breakbeat snare", "Crisp hats", "", 158.0, 190.0, "drum and bass dnb jungle liquid")
+        kit("Trap", "A long 808, a snare on three, hats that roll", 8, "808 kick", "Trap snare", "808 hats", "", 128.0, 160.0, "trap hip hop drill phonk rap 808")
+        kit("Dusty", "Slow, late-night hip hop from an old sampler", 9, "Dusty thud", "Breakbeat snare", "808 hats", "", 68.0, 106.0, "lo-fi lofi boom bap hip hop chill jazz rain")
+        kit("Eighties", "A gated snare that fills the night", 0, "909 kick", "Gated snare", "808 hats", "", 80.0, 124.0, "synthwave eighties 80s neon retro drive night pop")
+        kit("Stomp and clap", "Feet and hands, for a crowd to join", 2, "Festival kick", "Stomp and clap", "Soft shaker", "", 80.0, 130.0, "folk stomp anthem stadium rock country")
+        kit("808 pop", "Soft kick, dry clap and a cowbell", 0, "808 kick", "808 clap", "808 hats", "808 cowbell", 90.0, 126.0, "pop electro 808 summer funk disco")
+        kit("Heavy", "Kick and snare like a metal band", 10, "Deep punch", "Tight snare", "909 hats", "", 100.0, 200.0, "metal metalcore rock punk heavy")
+    ]
+}
+
+/// How far a tempo is outside the ones these drums are at home in.
+fn Kit.off(k: Kit, bpm: f32) -> f32 { if bpm < k.lo { k.lo / bpm - 1.0 } else if bpm > k.hi { bpm / k.hi - 1.0 } else { 0.0 } }
+
+/// How well drums suit a song: near 0 is best.
+fn Kit.fit(k: Kit, bpm: f32, about: str) -> f32 {
+    // A fast song can also be heard at half its tempo.
+    let off = std.num.min(k.off(bpm), k.off(bpm * 0.5) + 0.12)
+    let out = off * 6.0 + std.f32.abs(bpm / ((k.lo + k.hi) * 0.5) - 1.0) * 0.4
+    let hits: f32 = 0.0
+    for w in k.words.split(" ") { if w.len() > 2 && about.contains(w) { hits += 1.0 } }
+    out - std.num.min(hits, 2.0) * 0.7
+}
+
+/// The drums on offer for a song, best first, as places in `kits`.
+pub fn kits_for(bpm: f32, about: str) -> Vec<u32> {
+    let ask = about.lower()
+    let left: Vec<(f32, u32)> = []
+    let all = kits()
+    for i in 0..all.len() { left.push((all[i].fit(bpm, ask), i.to_u32())) }
+    left.sort_by { (a: (f32, u32), b: (f32, u32)) -> Ordering => (a.0 * 1000.0).to_i32().cmp((b.0 * 1000.0).to_i32()) }
+    let out: Vec<u32> = []
+    for q in left { out.push(q.1) }
+    out
+}
+
+/// Whether anything plays on kick, snare or hats.
+pub fn Song.has_drums(s: Song) -> bool {
+    for n in s.notes { let p = s.tracks[n.ch.to_u64()].part; if p == KICK || p == SNARE || p == HAT { return true } }
+    false
+}
+
+/// What the drums are called, when they are one of the ready-made ones.
+pub fn Song.drum_word(s: Song) -> str {
+    if !s.has_drums() { return "None" }
+    let on: [str; 3] = ["", "", ""]
+    let parts: [u32; 3] = [KICK, SNARE, HAT]
+    for p in 0..3u64 { if s.find_part(parts[p]) is .Some(c) { on[p] = s.tracks[c.to_u64()].preset.clone() } }
+    for k in kits() { if k.kit[0] == on[0] && k.kit[1] == on[1] && k.kit[2] == on[2] { return k.name.clone() } }
+    if on[0].len() > 0 { on[0].clone() } else if on[1].len() > 0 { on[1].clone() } else { "Hats" }
+}
+
+/// Puts ready-made drums under the song. Where it has drums, they play in the same bars as before, as strong
+/// there as they were, and rolls stay; without any, they play all the way through.
+pub fn Song.to_kit(mut s: Song, k: Kit, seed: u32) {
+    let used = std.num.max(s.used(), 1u32)
+    let fresh = !s.has_drums()
+    let parts: [u32; 3] = [KICK, SNARE, HAT]
+    let names: [str; 3] = ["Kick", if k.kit[1].contains("clap") { "Clap" } else { "Snare" }, "Hats"]
+    // The beat is written on a copy, and what fits is taken from there.
+    let bed = s.clone()
+    bed.make_beat(0u32, used - 1u32, k.beat, seed)
+    for p in 0..3u64 {
+        let ch: u64 = 0
+        if s.find_part(parts[p]) is .Some(c) { ch = c.to_u64() } else if fresh {
+            let .Some(c) = s.add_track(sound(k.kit[p]), names[p]) else { continue }
+            ch = c.to_u64()
+        } else { continue }
+        let old = s.tracks[ch].clone()
+        s.tracks[ch].wear(sound(k.kit[p]))
+        s.tracks[ch].part = parts[p]
+        if fresh { s.tracks[ch].vol = sound(k.kit[p]).vol } else { s.tracks[ch].name = old.name.clone(); s.tracks[ch].vol = old.vol }
+        let .Some(from) = bed.find_part(parts[p]) else { continue }
+        let count = Vec.filled<u32>(used.to_u64() + 1, 0u32)
+        let loud = Vec.filled<f32>(used.to_u64() + 1, 0.0)
+        let all: f32 = 0.0
+        let n_all: f32 = 0.0
+        for n in s.notes { if n.ch.to_u64() == ch { count[n.bar.to_u64()] += 1u32; loud[n.bar.to_u64()] += n.vel; all += n.vel; n_all += 1.0 } }
+        let kept: Vec<Note> = []
+        for n in s.notes { if n.ch.to_u64() != ch || (p < 2 && count[n.bar.to_u64()] > 8u32) { kept.push(n) } }
+        for n in bed.notes {
+            if n.ch != from { continue }
+            let b = n.bar.to_u64()
+            if !fresh && (count[b] == 0u32 || (p < 2 && count[b] > 8u32)) { continue }
+            let gain = if fresh || n_all == 0.0 { 1.0 } else { std.num.clamp(loud[b] / count[b].to_f32() / (all / n_all), 0.4, 1.15) }
+            if kept.len() < MAX_NOTES { kept.push(Note { ch: ch.to_u32(), vel: std.num.clamp(n.vel * gain, 0.05, 1.0), ..n }) }
+        }
+        s.notes = move kept
+    }
+    if !fresh || k.extra.len() == 0 { return }
+    let .Some(c) = s.add_track(sound(k.extra), if k.extra == "Congas" { "Congas" } else { "Cowbell" }) else { return }
+    s.tracks[c.to_u64()].vol *= 0.8
+    let hits: [(u32, u32, f32); 6] = if k.extra == "Congas" { [(2u32, 62u32, 0.5), (3u32, 62u32, 0.75), (6u32, 57u32, 0.6), (10u32, 62u32, 0.5), (11u32, 62u32, 0.8), (14u32, 57u32, 0.65)] } else { [(0u32, 60u32, 0.4), (3u32, 60u32, 0.5), (6u32, 60u32, 0.4), (10u32, 60u32, 0.5), (12u32, 60u32, 0.35), (14u32, 60u32, 0.3)] }
+    for b in 0..used { for h in hits { if s.notes.len() < MAX_NOTES { s.notes.push(Note { bar: b, at: h.0 * STEP, len: STEP, ch: c, key: h.1, vel: h.2 }) } } }
+}
+
+/// The channels the drums are on, in words for the agent.
+pub fn Song.drum_list(s: Song) -> str {
+    let out = ""
+    for i in 0..s.tracks.len() {
+        if !s.tracks[i].drums() { continue }
+        let plays = false
+        for n in s.notes { if n.ch.to_u64() == i { plays = true; break } }
+        if plays { out.push("${if out.len() > 0 { ", " } else { "" }}channel $i \"${s.tracks[i].name}\"") }
+    }
+    out
+}

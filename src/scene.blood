@@ -1,0 +1,1122 @@
+/// Lays out the whole window once per change. The same pass yields the shader instances to draw,
+/// the areas that can be clicked, and the text on top, so what you see is what you can press.
+namespace seahawk
+
+/// One shaded shape. The host's Metal shader picks a look from `kind` (see native/gfx.m).
+@repr(C) @derive(Copy)
+pub struct Inst {
+    pub x: f32, pub y: f32, pub w: f32, pub h: f32
+    pub r: f32, pub g: f32, pub b: f32, pub a: f32
+    pub p0: f32, pub p1: f32, pub p2: f32, pub p3: f32
+    pub kind: u32, pub state: u32, pub z0: u32, pub z1: u32
+}
+
+pub const K_PANEL: u32 = 0u32
+pub const K_PAD: u32 = 1u32
+pub const K_KNOB: u32 = 2u32
+pub const K_SCOPE: u32 = 3u32
+pub const K_CELL: u32 = 4u32
+pub const K_NOTE: u32 = 5u32
+pub const K_BUTTON: u32 = 6u32
+pub const K_METER: u32 = 7u32
+pub const K_HERO: u32 = 8u32
+pub const K_HEAD: u32 = 9u32
+pub const K_KEY: u32 = 10u32
+pub const K_FLAT: u32 = 11u32
+pub const K_SELECT: u32 = 12u32
+pub const K_DESK: u32 = 13u32
+pub const K_AURA: u32 = 14u32
+pub const K_ASK: u32 = 15u32
+pub const K_CARD: u32 = 16u32
+/// A picture of an effect at work, and one of a setting of the whole song.
+pub const K_FX: u32 = 17u32
+pub const K_GLOBE: u32 = 18u32
+pub const K_HEART: u32 = 19u32
+/// The heart monitor, and a note in the song view.
+pub const K_PULSE: u32 = 20u32
+pub const K_SPARK: u32 = 21u32
+/// A pad to play live.
+pub const K_LIVE: u32 = 22u32
+pub const K_LOGO: u32 = 23u32
+pub const K_REC: u32 = 24u32
+
+@derive(Copy, Eq, Show)
+pub enum Act {
+    None
+    Play
+    Loop
+    Bpm
+    Swing
+    Lay
+    Loose
+    /// How much of the color over the whole mix is heard.
+    Look
+    /// A tile that changes the whole song.
+    Globe { i: u32 }
+    Undo
+    Redo
+    Save
+    Open
+    New
+    Export
+    /// The strip that shows the whole song.
+    Overview
+    Mode { whole: bool }
+    /// Keeps a right-click request inside its place, or lets it reach around it.
+    Tight { on: bool }
+    Ruler
+    /// The rows above the song that show its feels and chords.
+    Band
+    Cell { tr: u32 }
+    Copy
+    Paste
+    Clear
+    Double
+    Step { tr: u32 }
+    Pick { tr: u32 }
+    Mute { tr: u32 }
+    Solo { tr: u32 }
+    Vol { tr: u32 }
+    Pan { tr: u32 }
+    Roll
+    Keys
+    Octave { up: bool }
+    Knob { i: u32 }
+    Send { i: u32 }
+    Master { i: u32 }
+    Preset { next: bool }
+    Tab { i: u32 }
+    Beat { i: u32 }
+    Chord { i: u32 }
+    Comp { i: u32 }
+    Arp { i: u32 }
+    Riff { i: u32 }
+    Moment { i: u32 }
+    /// The list of sounds, for scrolling.
+    Shelf
+    Bass { i: u32 }
+    Line { i: u32 }
+    /// Channels: a new one, a copy of the chosen one, and taking it out.
+    Add
+    Twin
+    Remove
+    Rack
+    /// How the chosen bars are played: a ready-made feel, its dials, its beats, or none.
+    Feel { i: u32 }
+    Groove { i: u32 }
+    Beats { i: u32 }
+    Plain
+    /// How the last touched note is played.
+    Art
+    /// Folds the conversation away, opens the setup of the agent, and what is in there.
+    Fold
+    Setup
+    Effort { i: u32 }
+    TestTool
+    /// What dims the rest of the app under a window.
+    Veil
+    /// The stack of effects: a card, its switch, how much of it is heard, taking it out, one of its dials.
+    Layer { i: u32 }
+    LayerOn { i: u32 }
+    LayerMix { i: u32 }
+    LayerDrop { i: u32 }
+    LayerDial { i: u32 }
+    LayerDone
+    LayerBetter
+    /// A ready-made effect, and all of them.
+    Stock { i: u32 }
+    Stocks
+    /// Sounds and effects from words, a better version of this sound, and hearing it alone.
+    MakeSound
+    MakeFx
+    Better
+    Audition
+    /// The sound browser: a family of instruments, and one of them.
+    Family { i: u32 }
+    Sound { i: u32 }
+    Human
+    Shift { by: i32 }
+    Tool { i: u32 }
+    /// Ready-made requests: `i` picks the words, `here` sends them about the place pointed at.
+    Chip { i: u32, here: bool }
+    Ask { here: bool }
+    Talk
+    /// The box where one writes to the agent.
+    Pen
+    Card
+    Demo
+    Stop
+    /// Takes to choose from: hear one, see it at full size, choose it, go back, none of them, others.
+    TakePlay { i: u32 }
+    TakeOpen { i: u32 }
+    TakePick { i: u32 }
+    TakeBack
+    TakeNone
+    TakeMore
+    TakeSame
+    TakeShelf
+    /// Hooks and leads: hear and pick one, others, build the song around the picked ones, or just keep them.
+    Idea { lead: bool, i: u32 }
+    IdeaMore
+    IdeaDone
+    IdeaBuild
+    IdeaOpen
+    /// The window for a new song: ask for hooks, or leave it empty.
+    StartAsk
+    StartEmpty
+    /// The steps of a new song: go to one, choose a setting, choose a form, and build it.
+    WayGo { step: u32 }
+    WaySet { which: u32, i: u32 }
+    FormPick { i: u32 }
+    WayBuild
+    /// The lights behind the controls, the list of themes, and one of them.
+    Party
+    Themes
+    /// Live Recording: a pad, keeping what the pads do, keys that play them, recording sound, and one effect in the song.
+    Pad { i: u32 }
+    Arm
+    Played { i: u32 }
+    /// Hook and lead together, or one of them.
+    Alone { i: u32 }
+    /// Takes the track of an effect out.
+    LaneDrop { i: u32 }
+    /// The tempo: tapped, and one up or down.
+    Tap
+    Nudge { by: i32 }
+    /// The energy row: drawing in it, having the agent follow it, and taking the line away.
+    Energy
+    Follow
+    Unline
+    /// An idea of the agent, and others.
+    Spark { i: u32 }
+    Sparks
+    /// Back into the steps the song was made with.
+    Wizard
+    Theme { i: u32 }
+}
+
+@derive(Copy)
+pub struct Hit { pub act: Act, pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+pub struct Label { pub x: f32, pub y: f32, pub w: f32, pub text: str, pub size: f32, pub face: u8, pub ink: u32, pub align: u8 }
+
+pub struct Scene {
+    pub insts: Vec<Inst> = []
+    pub hits: Vec<Hit> = []
+    pub labels: Vec<Label> = []
+    /// How far the controls being laid out step back (0 to 1) so that the conversation leads.
+    pub quiet: f32 = 0.0
+    /// How many shapes and words lie below the window on top.
+    pub under_i: u64 = 0
+    pub under_l: u64 = 0
+}
+
+pub const INK: u32 = 0xE9E4D8u32
+pub const DIM: u32 = 0x8C949Au32
+pub const AMBER: u32 = 0xFFB454u32
+pub const TINTS: [u32; 12] = [0xFFB454u32, 0xFF7A4Du32, 0x4FA9FFu32, 0x86D454u32, 0x35C4AFu32, 0xF2D64Bu32, 0xF274B8u32, 0xB08CFFu32, 0xFF5470u32, 0x6FE0E8u32, 0xD9C08Fu32, 0xC58BF0u32]
+pub const TOOLS: [str; 4] = ["Codex", "Claude", "OpenCode", "Custom"]
+
+/// Ready-made requests, as (button, what is sent). The first five start a song.
+pub const CHIPS: [(str, str); 25] = [
+    ("Festival anthem", "A big festival anthem: supersaw lead, wide chords, a build and a drop that everyone jumps to")
+    ("Late-night house", "Late-night house with an organ bass, warm chords and a groove that keeps rolling")
+    ("Dubstep drop", "Heavy dubstep: a tense build, then a drop with growling and wobbling basses that answer each other")
+    ("Synthwave drive", "A synthwave night drive with eighties synths, a pulsing bass and gated drums")
+    ("Rolling drum and bass", "Rolling drum and bass at 174 with a deep moving bass and a dreamy pluck on top")
+    ("Fill the gaps", "Fill the empty bars between the parts so the music travels naturally from one to the next")
+    ("Finish the song", "Finish the song: give it a full form with intro, breakdown, build, drop, a second bigger drop and an outro, developing the ideas that are here")
+    ("Add a hook", "Add a hook that sticks after one listen, on the sound that suits it best")
+    ("Something is missing", "Listen to what is here and add the one thing it is missing most")
+    ("Another take", "Give me a different take on this, same feeling")
+    ("Build up", "Turn this into a build that makes people wait for the drop")
+    ("Strip it back", "Strip this back so it breathes")
+    ("Make it drop", "Make this a proper drop: kick, bass and lead hitting together, with an impact at the start")
+    ("Busier", "Make this busier")
+    ("Simpler", "Make this simpler")
+    ("Add a fill", "Add a drum fill at the end of this")
+    ("Warmer", "Make this sound warmer")
+    ("Brighter", "Make this sound brighter")
+    ("Bigger", "Make this sound bigger")
+    ("Dirtier", "Make this sound dirtier")
+    ("Faster", "Take the tempo up a little")
+    ("Slower", "Take the tempo down a little")
+    ("Trap at 140", "Dark trap at 140 with a sliding 808, rolling hats and an eerie bell melody")
+    ("Famous sound", "Swap the instrument here for one from the list that people know from a hit and that fits this part, and tell me which record it reminds of")
+    ("Sound like a hit", "Add one instrument people will recognise from a hit, playing something new that suits this song, and tell me which record the sound reminds of")
+]
+
+pub const ROWS: u32 = 24u32
+
+/// The editor under the song shows one of these at a time.
+pub const TABS: [str; 5] = ["Sound", "Notes", "Channels", "Quick parts", "Feel and mix"]
+pub const TAB_NOTES: u32 = 1u32
+pub const TAB_RACK: u32 = 2u32
+pub const TAB_SOUND: u32 = 0u32
+pub const TAB_PARTS: u32 = 3u32
+pub const TAB_FEEL: u32 = 4u32
+
+/// Where the main areas sit for a window of this size: the song above, one editor below it, and the
+/// conversation down the right-hand side.
+@derive(Copy)
+pub struct Frame {
+    pub w: f32, pub h: f32
+    pub ai_x: f32
+    pub song_w: f32
+    pub cells_x: f32, pub cells_y: f32, pub cells_w: f32, pub cell_h: f32
+    /// The strip under the song that shows all of it.
+    pub over_y: f32
+    /// The rows over the song: energy, feels and chords; and the tracks of effects under the channels.
+    pub en_y: f32, pub en_h: f32, pub fe_y: f32, pub ch_y: f32, pub fx_y: f32, pub fx_h: f32
+    /// Channels that fit in the song view.
+    pub rows: u64
+    /// The editor, and where its content starts.
+    pub ed_y: f32, pub ed_h: f32, pub in_y: f32
+    /// Channels that fit in the step editor, and the bars it shows side by side.
+    pub rack_rows: u64, pub rack_bars: u32
+    pub steps_x: f32, pub step_w: f32, pub row_h: f32
+    pub roll_x: f32, pub roll_w: f32, pub roll_row: f32, pub roll_bars: u32
+    /// The instrument, and the sounds next to it.
+    pub plug_x: f32, pub shelf_x: f32, pub shelf_w: f32, pub shelf_cols: u64, pub shelf_rows: u64
+    /// The two columns of the other editors.
+    pub col_w: f32, pub col_x: f32
+}
+
+pub const PLUG_W: f32 = 440.0
+pub const AI_W: f32 = 400.0
+/// Width of the folded conversation.
+pub const STRIP_W: f32 = 46.0
+pub const POP_W: f32 = 424.0
+pub const POP_H: f32 = 134.0
+pub const GAP: f32 = 10.0
+pub const TOP: f32 = 138.0
+/// Height of the names and rows over the song, and width of the channel names with their buttons.
+pub const HEAD: f32 = 106.0
+pub const NAMES: f32 = 176.0
+const SHELF_H: f32 = 37.0
+
+/// `bars` is how many bars are chosen: the note editor shows up to eight of them, the step editor as many as fit.
+pub fn frame_of(w: f32, h: f32, tracks: u64, chat: bool, bars: u32, lanes: u64) -> Frame {
+    let ai_x = w - GAP - (if chat { AI_W } else { STRIP_W })
+    let song_w = ai_x - GAP * 2.0
+    let room = h - TOP - HEAD - 32.0 - GAP * 2.0
+    let most = std.num.max(room - 396.0, 150.0)
+    let area = std.num.clamp(tracks.to_f32() * 36.0, std.num.min(room * 0.4, most), most)
+    // Tracks of effects stay in view under the channels, whatever is scrolled.
+    let fx_h: f32 = if lanes == 0 { 0.0 } else { std.num.clamp(area * 0.6 / lanes.to_f32(), 11.0, 20.0) }
+    let own = area - fx_h * lanes.to_f32() - (if lanes > 0 { 5.0 } else { 0.0 })
+    let cell_h = std.num.clamp(own / tracks.to_f32(), 18.0, 36.0)
+    let rows = std.num.clamp((own / cell_h + 0.01).to_u64(), 1, tracks)
+    let cells_y = TOP + HEAD
+    let ed_y = cells_y + area + 32.0 + GAP
+    let ed_h = h - GAP - ed_y
+    let in_y = ed_y + 42.0
+    let inner = ed_h - 54.0
+    let row_h: f32 = 26.0
+    let steps_x = GAP + 274.0
+    let wide = GAP + song_w - 20.0 - steps_x
+    let rack_bars = std.num.clamp(std.num.min(bars, (wide / 416.0).to_u32()), 1u32, 8u32)
+    let roll_x = GAP + 64.0
+    let shelf_x = GAP + PLUG_W + 24.0
+    let shelf_w = GAP + song_w - 12.0 - shelf_x
+    Frame {
+        w, h, ai_x, song_w
+        cells_x: GAP + NAMES, cells_y, cells_w: song_w - NAMES - 16.0,
+        en_y: TOP + 47.0, en_h: 24.0, fe_y: TOP + 74.0, ch_y: TOP + 89.0, fx_y: cells_y + rows.to_f32() * cell_h + 4.0, fx_h, cell_h, over_y: cells_y + area + 6.0, rows
+        ed_y, ed_h, in_y
+        rack_rows: (inner / row_h + 0.01).to_u64(), rack_bars, steps_x, step_w: std.num.min(wide / (rack_bars * 16u32).to_f32(), 56.0), row_h
+        roll_x, roll_w: GAP + song_w - 12.0 - roll_x, roll_row: inner / ROWS.to_f32(), roll_bars: std.num.clamp(bars, 1u32, if song_w > 1500.0 { 8u32 } else { 4u32 })
+        plug_x: GAP + 10.0, shelf_x, shelf_w, shelf_cols: std.num.max((shelf_w / 196.0).to_u64(), 2), shelf_rows: ((inner - PLUG_Y - 32.0) / SHELF_H).to_u64()
+        col_w: std.num.min((song_w - 56.0) * 0.5, 620.0), col_x: GAP + 40.0 + std.num.min((song_w - 56.0) * 0.5, 620.0)
+    }
+}
+
+/// Moves a colour part of the way to another.
+fn blend(a: u32, b: u32, k: f32) -> u32 {
+    let out: u32 = 0u32
+    for i in 0..3u32 {
+        let x = ((a >> (i * 8u32)) & 255u32).to_f32()
+        let y = ((b >> (i * 8u32)) & 255u32).to_f32()
+        out = out | (std.num.clamp(x + (y - x) * k, 0.0, 255.0).to_u32() << (i * 8u32))
+    }
+    out
+}
+
+/// Rough width of a line of text, a little on the wide side.
+pub fn text_w(text: str, size: f32) -> f32 {
+    let w: f32 = 0.0
+    let b: [u8] = text
+    for c in b {
+        w += if c >= 128u8 { 0.34 } else if c == 'i' || c == 'l' || c == 'j' || c == '.' || c == ',' || c == '\'' || c == '!' || c == '|' || c == ':' || c == 'I' { 0.29 }
+            else if c == ' ' { 0.3 } else if c == 'f' || c == 't' || c == 'r' { 0.38 } else if c == 'm' || c == 'w' || c == 'M' || c == 'W' { 0.86 }
+            else if c >= 'A' && c <= 'Z' { 0.68 } else { 0.57 }
+    }
+    w * size
+}
+
+/// Breaks text into lines that fit a width.
+pub fn wrap(text: str, size: f32, w: f32) -> Vec<str> {
+    let out: Vec<str> = []
+    let line = ""
+    for word in text.replace("\n", " ").split(" ") {
+        if word.len() == 0 { continue }
+        let longer = if line.len() == 0 { word.clone() } else { "$line $word" }
+        if line.len() > 0 && text_w(longer, size) > w { out.push(line); line = word.clone() } else { line = longer }
+    }
+    if line.len() > 0 { out.push(line) }
+    out
+}
+
+/// Text cut to one line.
+pub fn clip_to(text: str, size: f32, w: f32) -> str {
+    if text_w(text, size) <= w { return text.clone() }
+    let n = text.len()
+    while n > 1 && text_w(text[0..text.floor_char_boundary(n)], size) > w - 10.0 { n -= 1 }
+    "${text[0..text.floor_char_boundary(n)]}..."
+}
+
+fn shade(tint: u32, shift: u32) -> f32 { ((tint >> shift) & 255u32).to_f32() / 255.0 }
+
+fn Scene.put(mut o: Scene, kind: u32, x: f32, y: f32, w: f32, h: f32, tint: u32, a: f32, p: [f32; 4], state: u32) {
+    let c = if o.quiet > 0.0 && kind != K_PANEL { blend(tint, 0x5A646Bu32, o.quiet * 0.55) } else { tint }
+    o.insts.push(Inst {
+        x, y, w, h, r: shade(c, 16u32), g: shade(c, 8u32), b: shade(c, 0u32), a
+        p0: p[0], p1: p[1], p2: p[2], p3: p[3], kind, state, z0: 0u32, z1: 0u32
+    })
+}
+
+fn Scene.hit(mut o: Scene, act: Act, x: f32, y: f32, w: f32, h: f32) { o.hits.push(Hit { act, x, y, w, h }) }
+
+fn Scene.say(mut o: Scene, text: str, x: f32, y: f32, w: f32, size: f32, face: u8, ink: u32, align: u8) {
+    if text.len() == 0 { return }
+    o.labels.push(Label { x, y, w, text: text.clone(), size, face, ink: if o.quiet > 0.0 { blend(ink, 0x3A434Au32, o.quiet * 0.42) } else { ink }, align })
+}
+
+fn inside(s: App, x: f32, y: f32, w: f32, h: f32) -> bool { s.mx >= x && s.mx < x + w && s.my >= y && s.my < y + h }
+
+/// A panel with an engraved heading.
+fn Scene.panel(mut o: Scene, x: f32, y: f32, w: f32, h: f32, title: str) {
+    o.put(K_PANEL, x, y, w, h, 0x23292Eu32, 1.0, [8.0, 0.0, 0.0, 0.0], 0u32)
+    if title.len() > 0 { o.say(title, x + 14.0, y + 8.0, 300.0, 13.0, 3u8, INK, 0u8) }
+}
+
+fn Scene.button(mut o: Scene, s: App, act: Act, x: f32, y: f32, w: f32, h: f32, text: str, lit: bool, tint: u32) {
+    let st = (if lit { 1u32 } else { 0u32 }) | (if inside(s, x, y, w, h) { 2u32 } else { 0u32 }) | (if s.drag.act == act && s.drag.on { 4u32 } else { 0u32 })
+    o.put(K_BUTTON, x, y, w, h, tint, 1.0, [5.0, 0.0, 0.0, 0.0], st)
+    o.say(text, x, y + h * 0.5 - 7.5, w, 12.0, 1u8, if lit { 0x15191Cu32 } else { INK }, 1u8)
+    o.hit(act, x, y, w, h)
+}
+
+fn Scene.knob(mut o: Scene, s: App, act: Act, cx: f32, y: f32, size: f32, val: f32, name: str, tint: u32, both: bool) {
+    let x = cx - size * 0.5
+    let hot = inside(s, x, y, size, size + 18.0) || (s.drag.act == act && s.drag.on)
+    o.put(K_KNOB, x, y, size, size, tint, 1.0, [val, if both { 1.0 } else { 0.0 }, 0.0, 0.0], if hot { 2u32 } else { 0u32 })
+    if name.len() > 0 {
+        let text = if hot { "${std.f32.round(val * 100.0).to_i32()}" } else { name.clone() }
+        o.say(text, cx - 40.0, y + size + 1.0, 80.0, 11.0, 1u8, if hot { AMBER } else { DIM }, 1u8)
+    }
+    o.hit(act, x - 4.0, y, size + 8.0, if name.len() > 0 { size + 14.0 } else { size })
+}
+
+pub fn App.tint(s: App, i: u64) -> u32 { TINTS[(s.song.tracks[i].tint % 12u32).to_u64()] }
+
+pub fn Scene.build(mut o: Scene, s: App) {
+    o.insts.clear()
+    o.hits.clear()
+    o.labels.clear()
+    let f = s.frame()
+    let tint = s.tint(s.tr.to_u64())
+    o.put(K_DESK, 0.0, 0.0, f.w, f.h, 0x15191Cu32, 1.0, [0.0, 0.0, 0.0, 0.0], 0u32)
+    o.top_bar(s, f)
+    o.quiet = 0.0; o.timeline(s, f)
+    o.quiet = s.quiet[1] * 0.35; o.editor(s, f, tint)
+    o.quiet = 0.0
+    if s.chat { o.talk(s, f) } else { o.strip(s, f) }
+    if s.takes.on && s.takes.full { o.take_bar(s) }
+    if s.pop.on { o.popover(s) }
+    // One window at a time, over everything else.
+    if s.lock.len() > 0 { o.locked(s) } else if s.setup { o.setup(s) } else if s.takes.on && !s.takes.full { o.choice(s, f) } else if s.start_shown() { o.start_window(s, f) } else if s.step() == 2u32 { o.ways_window(s, f) } else if s.step() == 3u32 { o.forms_window(s, f) } else if s.ideas_shown() { o.idea_window(s, f) }
+    if s.theming { o.theme_list(s) }
+    if !s.pop.on { o.tip(s) }
+}
+
+/// Which area a point is in: 0 the top bar, 1 the editor, 99 anything else.
+pub fn Frame.area(f: Frame, x: f32, y: f32) -> u64 {
+    if x >= 0.0 && y < TOP - 6.0 { return 0 }
+    if x >= 0.0 && x < f.ai_x && y >= f.ed_y { 1 } else { 99 }
+}
+
+/// The editor under the song: one job at a time, so nothing has to be squeezed.
+fn Scene.editor(mut o: Scene, s: App, f: Frame, tint: u32) {
+    o.panel(GAP, f.ed_y, f.song_w, f.ed_h, "")
+    let x = GAP + 10.0
+    for i in 0..TABS.len.to_u32() {
+        let w = text_w(TABS[i.to_u64()], 12.0) + 24.0
+        o.button(s, .Tab { i }, x, f.ed_y + 8.0, w, 24.0, TABS[i.to_u64()], s.tab == i, AMBER)
+        x += w + 5.0
+    }
+    x += 9.0
+    // What the editor is about, then the few buttons that belong to it.
+    let end = GAP + f.song_w - 10.0
+    let me = s.song.tracks[s.tr.to_u64()].clone()
+    let b: Vec<(Act, str)> = []
+    if s.tab == TAB_NOTES {
+        if !me.drums() { b.push((.Art, if s.touched is .Some(n) { ARTS[n.art.to_u64()].clone() } else { "Plain" })) }
+        b.push((.Octave { up: false }, "Lower"))
+        b.push((.Octave { up: true }, "Higher"))
+    }
+    if s.tab == TAB_RACK { b.push((.Add, "Add")); b.push((.Twin, "Duplicate")); b.push((.Remove, "Remove")) }
+    let bx = end
+    let i = b.len()
+    while i > 0 {
+        i -= 1
+        let act = b[i].0
+        let w = text_w(b[i].1, 12.0) + 20.0
+        bx -= w
+        let lit = act == .Art && (if s.touched is .Some(n) { n.art > 0u32 } else { false })
+        o.button(s, act, bx, f.ed_y + 8.0, w, 24.0, b[i].1, lit, tint)
+        bx -= 5.0
+    }
+    let about = if s.tab == TAB_NOTES { if f.roll_bars > 1u32 { "${me.name}, bars ${s.sel_from + 1u32} to ${s.sel_from + f.roll_bars}" } else { "${me.name}, bar ${s.sel_from + 1u32}" } }
+        else if s.tab == TAB_SOUND { me.name.clone() }
+        else if s.tab == TAB_RACK { if f.rack_bars > 1u32 { "Bars ${s.sel_from + 1u32} to ${s.sel_from + f.rack_bars}" } else { "Bar ${s.sel_from + 1u32}" } }
+        else { "In ${s.bars_name()}" }
+    if bx - x > 60.0 { o.say(clip_to(about, 13.0, bx - x - 14.0), x, f.ed_y + 12.0, bx - x - 6.0, 13.0, 1u8, if s.tab == TAB_NOTES || s.tab == TAB_SOUND { tint } else { AMBER }, 0u8) }
+    match s.tab {
+        TAB_RACK => o.rack(s, f)
+        TAB_SOUND => o.sound(s, f, tint)
+        TAB_PARTS => o.parts(s, f)
+        TAB_FEEL => o.feels(s, f)
+        _ => o.roll(s, f)
+    }
+}
+
+/// Draws a shape in the song view, cut off where the view ends.
+fn Scene.span(mut o: Scene, f: Frame, kind: u32, x: f32, y: f32, w: f32, h: f32, tint: u32, a: f32, p: [f32; 4], state: u32) {
+    let lo = std.num.max(x, f.cells_x)
+    let hi = std.num.min(x + w, f.cells_x + f.cells_w)
+    if hi - lo >= 0.6 { o.put(kind, lo, y, hi - lo, h, tint, a, p, state) }
+}
+
+fn Scene.timeline(mut o: Scene, s: App, f: Frame) {
+    o.panel(GAP, TOP, f.song_w, f.ed_y - GAP - TOP, "Song")
+    o.say(clip_to(s.place_name(), 13.0, 190.0), GAP + 64.0, TOP + 8.0, 200.0, 13.0, 1u8, AMBER, 0u8)
+    let b: [(Act, str); 4] = [(.Copy, "Copy"), (.Paste, "Paste"), (.Double, "Repeat"), (.Clear, "Clear")]
+    for i in 0..4u64 {
+        let act = b[i].0
+        o.button(s, act, GAP + f.song_w - 12.0 - (4 - i).to_f32() * 58.0, TOP + 5.0, 54.0, 21.0, b[i].1, false, INK)
+    }
+
+    if !s.song.energy.is_empty() {
+        let ex = GAP + f.song_w - 12.0 - 4.0 * 58.0 - 14.0
+        o.button(s, .Follow, ex - 72.0, TOP + 5.0, 72.0, 21.0, "Follow", s.ai_job == 0u32, 0x5CF2D6u32)
+        o.button(s, .Unline, ex - 136.0, TOP + 5.0, 58.0, 21.0, "Erase", false, INK)
+    }
+
+    let cw = f.cells_w / s.zoom
+    let ruler_y = TOP + 31.0
+    let from = s.left.to_u32()
+    let to = std.num.min((s.left + s.zoom).to_u32() + 1u32, MAX_BARS)
+    let dark = s.song.used()
+    let first = std.f32.floor(s.top).to_u32()
+    let rows = f.rows.to_u32()
+    let end_y = f.cells_y + rows.to_f32() * f.cell_h
+    for bar in from..to {
+        let x = f.cells_x + (bar.to_f32() - s.left) * cw
+        for r in 0..rows {
+            let t = first + r
+            let sel_bar = bar >= s.sel_from && bar <= s.sel_to && t >= s.sel_t0 && t <= s.sel_t1
+            let st = (if bar % 8u32 < 4u32 { 1u32 } else { 0u32 }) | (if sel_bar { 2u32 } else { 0u32 }) | (if t == s.tr { 4u32 } else { 0u32 })
+            o.span(f, K_CELL, x + 0.5, f.cells_y + r.to_f32() * f.cell_h + 0.5, cw - 1.0, f.cell_h - 1.0, s.tint(t.to_u64()), if bar < dark || dark == 0u32 { 1.0 } else { 0.5 }, [std.num.min(2.0, cw * 0.2), 0.0, 0.0, 0.0], st)
+        }
+    }
+    // Part names win over plain bar numbers, which come as densely as they fit.
+    let every: u32 = if cw >= 50.0 { 1u32 } else if cw >= 26.0 { 2u32 } else if cw >= 13.0 { 4u32 } else if cw >= 7.0 { 8u32 } else { 16u32 }
+    let taken: Vec<(f32, f32)> = []
+    for k in 0..s.song.sections.len() {
+        let q = s.song.sections[k].clone()
+        let x = f.cells_x + (q.bar.to_f32() - s.left) * cw + 2.0
+        let next: u32 = MAX_BARS
+        for r in s.song.sections { if r.bar > q.bar && r.bar < next { next = r.bar } }
+        let room = std.num.min((next - q.bar).to_f32() * cw - 6.0, f.cells_x + f.cells_w - x)
+        if x < f.cells_x || x > f.cells_x + f.cells_w - 20.0 { continue }
+        // A name with no room for it gives way to its bar number, or to nothing.
+        let name = "${q.bar + 1u32} ${q.name}"
+        if text_w(name, 10.0) > room { name = if room >= 44.0 { clip_to(name, 10.0, room) } else { "${q.bar + 1u32}" } }
+        if text_w(name, 10.0) > room { continue }
+        o.say(name, x, ruler_y - 1.0, std.num.max(room, 14.0), 10.0, 1u8, 0xC9B083u32, 0u8)
+        taken.push((x - 24.0, x + text_w(name, 10.0) + 6.0))
+    }
+    for bar in from..to {
+        if bar % every != 0u32 { continue }
+        let x = f.cells_x + (bar.to_f32() - s.left) * cw + 2.0
+        if x < f.cells_x || x > f.cells_x + f.cells_w - 18.0 { continue }
+        let free = true
+        for t in taken { if x > t.0 && x < t.1 { free = false } }
+        if free { o.say("${bar + 1u32}", x, ruler_y - 1.0, 40.0, 10.0, 1u8, DIM, 0u8) }
+    }
+    o.say("Energy", GAP + 17.0, f.en_y + 5.0, 90.0, 10.0, 1u8, DIM, 0u8)
+    o.energy_row(s, f, f.en_y, f.en_h, cw)
+    o.feel_row(s, f, cw)
+    o.lane_rows(s, f, cw)
+    o.cell_notes(s, f, cw, from, to, first, rows)
+    for r in 0..rows { o.name_row(s, f, first + r, f.cells_y + r.to_f32() * f.cell_h) }
+    // What the last answer changed lights up for a moment.
+    if s.glow > 0.0 {
+        for c in s.changed_cells {
+            let bar = c / 128u32
+            let t = c % 128u32
+            if bar < from || bar >= to || t < first || t >= first + rows { continue }
+            o.span(f, K_FLAT, f.cells_x + (bar.to_f32() - s.left) * cw + 0.5, f.cells_y + (t - first).to_f32() * f.cell_h + 0.5, cw - 1.0, f.cell_h - 1.0, 0x5CF2D6u32, 0.5 * s.glow, [2.0, 0.0, 0.0, 0.0], 0u32)
+        }
+    }
+    if dark == 0u32 { o.say(if s.ai_job != 0u32 { "Writing the first bars..." } else { "Tell the chat what kind of song you want" }, f.cells_x, (f.cells_y + end_y) * 0.5 - 11.0, f.cells_w, 16.0, 1u8, 0xA9B2B8u32, 1u8) }
+    let a = std.num.max(s.sel_t0, first)
+    let z = std.num.min(std.num.min(s.sel_t1, s.last_track()) + 1u32, first + rows)
+    if z > a { o.span(f, K_SELECT, f.cells_x + (s.sel_from.to_f32() - s.left) * cw, f.cells_y + (a - first).to_f32() * f.cell_h, (s.sel_to - s.sel_from + 1u32).to_f32() * cw, f.cell_h * (z - a).to_f32(), AMBER, 1.0, [3.0, 0.0, 0.0, 0.0], 0u32) }
+    o.hit(.Ruler, f.cells_x, ruler_y - 2.0, f.cells_w, 16.0)
+    for r in 0..rows { o.hit(.Cell { tr: first + r }, f.cells_x, f.cells_y + r.to_f32() * f.cell_h, f.cells_w, f.cell_h) }
+    o.scroller(GAP + f.song_w - 8.0, f.cells_y, end_y - f.cells_y, s.song.tracks.len(), f.rows, s.top)
+    let (hb, ht) = s.head()
+    let head = hb.to_f32() + ht / 384.0
+    if s.playing && head >= s.left && head < s.left + s.zoom { o.put(K_HEAD, f.cells_x + (head - s.left) * cw - 1.0, f.en_y, 2.0, f.over_y - f.en_y - 2.0, INK, 1.0, [0.0, 0.0, 0.0, 0.0], 0u32) }
+    o.overview(s, f, head)
+}
+
+/// A thin mark that shows which channels of a longer list are in view.
+fn Scene.scroller(mut o: Scene, x: f32, y: f32, h: f32, all: u64, fit: u64, top: f32) {
+    if all <= fit { return }
+    let k = h / all.to_f32()
+    o.put(K_FLAT, x, y, 3.0, h, 0x000000u32, 0.35, [1.5, 0.0, 0.0, 0.0], 0u32)
+    o.put(K_FLAT, x, y + std.f32.floor(top) * k, 3.0, std.num.max(fit.to_f32() * k, 8.0), INK, 0.6, [1.5, 0.0, 0.0, 0.0], 0u32)
+}
+
+/// A colour for a feel, by its name, so the same feel looks the same everywhere.
+fn feel_tint(name: str) -> u32 {
+    for i in 0..FEELS.len { if FEELS[i] == name { return TINTS[(i * 5 + 1) % 12] } }
+    0x5CF2D6u32
+}
+
+/// The feels and the chords over the song. A feel that builds is drawn as a rising wedge.
+fn Scene.feel_row(mut o: Scene, s: App, f: Frame, cw: f32) {
+    let fy = f.fe_y
+    let cy = f.ch_y
+    o.say("Feel", GAP + 17.0, fy + 0.5, 60.0, 10.0, 1u8, DIM, 0u8)
+    o.say("Chords", GAP + 17.0, cy + 0.5, 60.0, 10.0, 1u8, DIM, 0u8)
+    o.put(K_FLAT, f.cells_x, fy, f.cells_w, 14.0, 0xFFFFFFu32, 0.03, [3.0, 0.0, 0.0, 0.0], 0u32)
+    let edge = f.cells_x + f.cells_w
+    for g in s.song.feels {
+        let x = f.cells_x + (g.from.to_f32() - s.left) * cw
+        let w = (g.to - g.from + 1u32).to_f32() * cw
+        let tint = feel_tint(g.name)
+        o.span(f, K_FLAT, x + 1.0, fy, w - 2.0, 14.0, tint, 0.3, [3.0, 0.0, 0.0, 0.0], 0u32)
+        if g.rise != 0.0 {
+            let steps: u32 = 12u32
+            for i in 0..steps {
+                let k = (i.to_f32() + 0.5) / steps.to_f32()
+                let h = 2.0 + 12.0 * std.f32.abs(g.rise) * (if g.rise > 0.0 { k } else { 1.0 - k })
+                o.span(f, K_FLAT, x + 1.0 + (w - 2.0) * i.to_f32() / steps.to_f32(), fy + 14.0 - h, (w - 2.0) / steps.to_f32() + 0.3, h, tint, 0.3, [0.0, 0.0, 0.0, 0.0], 0u32)
+            }
+        }
+        let tx = std.num.max(x + 5.0, f.cells_x + 3.0)
+        let room = std.num.min(x + w, edge) - tx - 3.0
+        if room > 16.0 { o.say(clip_to(g.name, 10.0, room), tx, fy + 0.5, room + 4.0, 10.0, 1u8, INK, 0u8) }
+    }
+    let past: f32 = 0.0
+    for i in 0..s.song.changes.len() {
+        let c = s.song.changes[i].clone()
+        let x = f.cells_x + (c.bar.to_f32() + c.at.to_f32() / 384.0 - s.left) * cw + 2.0
+        if x < std.num.max(past, f.cells_x) || x > edge - 14.0 { continue }
+        let w = text_w(c.name, 10.0)
+        if x + w > edge { continue }
+        o.say(c.name, x, cy + 0.5, w + 8.0, 10.0, 1u8, 0xE8CF9Au32, 0u8)
+        past = x + w + 9.0
+    }
+    o.hit(.Band, f.cells_x, fy, f.cells_w, 30.0)
+}
+
+/// The whole song in one strip, with the part in view framed.
+fn Scene.overview(mut o: Scene, s: App, f: Frame, head: f32) {
+    let y = f.over_y
+    let px = f.cells_w / s.reach()
+    let used = s.song.used()
+    o.say("${used} bars", GAP + 17.0, y + 2.5, 70.0, 10.0, 1u8, DIM, 0u8)
+    o.put(K_FLAT, f.cells_x, y, f.cells_w, 18.0, 0x0C0F12u32, 1.0, [4.0, 0.0, 0.0, 0.0], 0u32)
+    // Which bars each track plays in, neighbouring bars drawn as one line.
+    let tracks = s.song.tracks.len()
+    let row = 15.0 / tracks.to_f32()
+    let busy = Vec.filled<bool>((used.to_u64() + 1) * tracks, false)
+    for n in s.song.notes { let bars: u32 = if n.key >= CLIP { s.song.clip_len(n.key) / BAR + 1u32 } else { 1u32 }; for b in n.bar..std.num.min(n.bar + bars, used) { busy[b.to_u64() * tracks + n.ch.to_u64()] = true } }
+    for t in 0..tracks {
+        let start: u64 = 0
+        let on = false
+        for bar in 0..used.to_u64() + 1 {
+            let now = busy[bar * tracks + t]
+            if now && !on { start = bar }
+            if on && !now { o.put(K_FLAT, f.cells_x + start.to_f32() * px + 0.5, y + 1.6 + t.to_f32() * row, std.num.max((bar - start).to_f32() * px - 1.0, 1.0), std.num.min(row * 0.75, 2.0), s.tint(t), 0.85, [0.0, 0.0, 0.0, 0.0], 0u32) }
+            on = now
+        }
+    }
+    for q in s.song.sections { if q.bar > 0u32 && q.bar < used { o.put(K_FLAT, f.cells_x + q.bar.to_f32() * px - 0.5, y, 1.0, 18.0, 0xFFFFFFu32, 0.25, [0.0, 0.0, 0.0, 0.0], 0u32) } }
+    o.put(K_FLAT, f.cells_x + s.sel_from.to_f32() * px, y + 16.4, std.num.max((s.sel_to - s.sel_from + 1u32).to_f32() * px, 2.0), 1.6, AMBER, 1.0, [0.0, 0.0, 0.0, 0.0], 0u32)
+    let hot = inside(s, f.cells_x, y - 2.0, f.cells_w, 22.0) || (s.drag.on && s.drag.act == .Overview)
+    let wx = f.cells_x + s.left * px
+    let ww = std.num.min(s.zoom * px, f.cells_x + f.cells_w - wx)
+    o.put(K_FLAT, wx, y, ww, 18.0, 0xFFFFFFu32, if hot { 0.2 } else { 0.13 }, [4.0, 0.0, 0.0, 0.0], 0u32)
+    for i in 0..2u32 { o.put(K_FLAT, if i == 0u32 { wx } else { wx + ww - 3.0 }, y, 3.0, 18.0, INK, if hot { 0.95 } else { 0.6 }, [1.5, 0.0, 0.0, 0.0], 0u32) }
+    if s.playing { o.put(K_FLAT, std.num.min(f.cells_x + head * px, f.cells_x + f.cells_w - 1.0), y, 1.5, 18.0, INK, 1.0, [0.0, 0.0, 0.0, 0.0], 0u32) }
+    o.hit(.Overview, f.cells_x - 4.0, y - 2.0, f.cells_w + 8.0, 22.0)
+}
+
+/// Sixteenth now playing in the bars being edited, or 999.
+fn App.step_now(s: App, bars: u32) -> u32 {
+    if !s.playing || s.tick < 0.0 { return 999u32 }
+    let (bar, at) = s.head()
+    if bar >= s.sel_from && bar < s.sel_from + bars { (bar - s.sel_from) * 16u32 + at.to_u32() / STEP } else { 999u32 }
+}
+
+/// Channels with their steps: a row each, with volume, pan and level.
+fn Scene.rack(mut o: Scene, s: App, f: Frame) {
+    let end = GAP + f.song_w
+    o.hit(.Rack, GAP, f.in_y - 4.0, f.song_w, f.ed_h - 40.0)
+    let total = s.song.tracks.len()
+    let now = s.step_now(f.rack_bars)
+    let meters = s.song.meters(s.sel_from + f.rack_bars)
+    let first = std.f32.floor(s.rack_top).to_u32()
+    let rows = std.num.min(total, f.rack_rows).to_u32()
+    let across = f.rack_bars * 16u32
+    // The loudest hit on every step in view, gathered in one pass over the notes.
+    let vel = Vec.filled<f32>((rows * across).to_u64(), 0.0)
+    for n in s.song.notes {
+        if n.bar < s.sel_from || n.bar >= s.sel_from + f.rack_bars || n.ch < first || n.ch >= first + rows { continue }
+        let i = ((n.ch - first) * across + (n.bar - s.sel_from) * 16u32 + n.at / STEP).to_u64()
+        if n.vel > vel[i] { vel[i] = n.vel }
+    }
+    for r in 0..rows {
+        let t = first + r
+        let ti = t.to_u64()
+        let y = f.in_y + r.to_f32() * f.row_h
+        let mid = y + f.row_h * 0.5
+        let tint = s.tint(ti)
+        let me = s.song.tracks[ti].clone()
+        if t == s.tr { o.put(K_FLAT, GAP + 6.0, y + 1.0, f.steps_x + across.to_f32() * f.step_w - GAP - 2.0, f.row_h - 2.0, tint, 0.13, [5.0, 0.0, 0.0, 0.0], 0u32) }
+        o.button(s, .Pick { tr: t }, GAP + 12.0, y + 2.0, 108.0, f.row_h - 4.0, clip_to(me.name, 12.0, 96.0), t == s.tr, tint)
+        o.button(s, .Mute { tr: t }, GAP + 126.0, mid - 9.0, 22.0, 18.0, "M", me.mute, 0xFF6A48u32)
+        o.button(s, .Solo { tr: t }, GAP + 151.0, mid - 9.0, 22.0, 18.0, "S", me.solo, AMBER)
+        o.knob(s, .Vol { tr: t }, GAP + 195.0, mid - 11.0, 22.0, me.vol, "", tint, false)
+        o.knob(s, .Pan { tr: t }, GAP + 227.0, mid - 11.0, 22.0, me.pan * 0.5 + 0.5, "", DIM, true)
+        o.put(K_METER, GAP + 250.0, y + 4.0, 8.0, f.row_h - 8.0, tint, 1.0, [s.levels[ti], 0.0, 0.0, 0.0], 0u32)
+        for i in 0..across {
+            if i % 16u32 >= meters[(s.sel_from + i / 16u32).to_u64()] * 4u32 { continue }
+            let x = f.steps_x + i.to_f32() * f.step_w
+            let st = (if i == now { 1u32 } else { 0u32 }) | (if inside(s, x, y, f.step_w, f.row_h) { 2u32 } else { 0u32 }) | (if (i / 4u32) % 2u32 == 0u32 { 4u32 } else { 0u32 })
+            o.put(K_PAD, x + 1.5, y + 2.0, f.step_w - 3.0, f.row_h - 4.0, tint, 1.0, [vel[(r * across + i).to_u64()], 4.0, 0.0, 0.0], st)
+        }
+        o.hit(.Step { tr: t }, f.steps_x, y, f.step_w * across.to_f32(), f.row_h)
+    }
+    for b in 1u32..f.rack_bars { o.put(K_FLAT, f.steps_x + (b * 16u32).to_f32() * f.step_w - 0.5, f.in_y, 1.0, rows.to_f32() * f.row_h, INK, 0.35, [0.0, 0.0, 0.0, 0.0], 0u32) }
+    o.scroller(end - 9.0, f.in_y, rows.to_f32() * f.row_h, total, f.rack_rows, s.rack_top)
+}
+
+/// What a control does, shown when the pointer rests on it.
+fn tip_for(s: App, a: Act) -> str {
+    match a {
+        .Play => if s.playing { "Stop (Space)" } else { "Play from the chosen bar (Space)" }
+        .Mode { whole } => if whole { "Play the whole song" } else { "Loop the chosen bars" }
+        .Overview => "The whole song. Drag the bright part to move, or its ends to zoom."
+        .Band => "The feel and the chords of each bar. Drag to choose bars, right-click to change them."
+        .Sound { i } => { let list = sounds(); if i.to_u64() < list.len() && list[i.to_u64()].like.len() > 0 { "${list[i.to_u64()].name}: a sound like the one in ${list[i.to_u64()].like}" } else { "" } }
+        .Moment { i } => match i { 0u32 => "Snare roll and riser across the chosen bars, with a beat of silence at the end", 1u32 => "Impact and a wash of noise on the first chosen bar", 2u32 => "A drum fill at the end of the chosen bars", _ => "A sweep that falls away from the first chosen bar" }
+        .Add => "Add a channel. A song holds up to 128."
+        .Twin => "Copy the chosen channel, with its notes, sound and effects"
+        .Feel { i } => match i { 0u32 => "Everything exactly on the grid", 1u32 => "Sixteenths swing, like classic house", 2u32 => "Deeper swing, like two-step garage", 3u32 => "The parts sit behind the drums", 4u32 => "Grows louder while the lows thin out, ready for a drop", 5u32 => "A filter opens over the whole mix", 6u32 => "Fades and thins out", 7u32 => "The drums play half as fast", 8u32 => "Drums and bass play twice as fast", 9u32 => "Lifts two half steps for a last chorus", 10u32 => "Slowed down and lower", _ => "Sped up and higher" }
+        .Plain => "Play these bars as they were written"
+        .Groove { i } => match i { 0u32 => "How late the sixteenths fall", 1u32 => "How far the parts sit behind the drums", 2u32 => "How much timing and touch vary", 3u32 => "Speed of these bars", 4u32 => "Whether the music grows or fades across these bars", 5u32 => "Moves these bars up or down in key", _ => "A filter over the whole mix. Right: it opens up by the end. Left: the lows thin out." }
+        .Art => "How the last note you touched is played: plain, fall, scoop, doit, shake or growl"
+        .Fold => if s.chat { "Fold the conversation away" } else { "Open the conversation" }
+        .Ruler => "Double-click a bar to play from there"
+        .Bpm => "Tempo. Drag up or down."
+        .Swing => "Swing. Drag up or down."
+        .Lay => "How far the parts sit behind the drums"
+        .Loose => "How much timing and touch vary"
+        .Look => "How much of it is heard"
+        .Globe { i } => if s.takes.on || s.setup { "" } else { match i { G_TEMPO => "Tempo of the whole song: slowed, sped up, half time", G_GROOVE => "Swing and feel of the whole song", G_DRUMS => "Another beat and kit wherever the drums play", G_COLOR => "Effects over the whole mix", G_SPACE => "Pump, echo and room of the whole song", _ => "Turn the song into another style. The agent writes a new arrangement." } }
+        .Pad { i } => if s.rec { PAD_TIPS[i.to_u64()].clone() } else { "${PAD_TIPS[i.to_u64()]}. Works while recording." }
+        .Arm => if s.rec { "Stop recording" } else { "Play the song and record effects into it" }
+        .Played { .. } => "Click to take it out"
+        .LaneDrop { .. } => "Take this track out"
+        .Tap => "Tap on the beat to set the tempo"
+        .Nudge { by } => if by > 0 { "One faster" } else { "One slower" }
+        .Follow => "The agent rearranges the song to match the line you drew"
+        .Unline => "Take the drawn line away"
+        .Spark { .. } => "Get three versions to hear and pick from"
+        .Wizard => "Go back to the steps this song was made with, and change your choices"
+        .Party => if s.party { "Turn the lights behind the controls off" } else { "Lights that move with the music, behind the controls" }
+        .Themes => if s.theming { "" } else { "Colors for the whole app" }
+        .WaySet { which, i } => s.way_why(which, i)
+        .Setup => if s.setup { "" } else { "Choose the agent that writes the music, and its command" }
+        .Layer { .. } => "Click to open its dials, drag to change the order"
+        .LayerMix { .. } => "How much of this effect is heard"
+        .Stock { i } => { let all = racks(); if i.to_u64() < all.len() { all[i.to_u64()].1.clone() } else { "" } }
+        .Stocks => "See and hear every ready-made effect"
+        .Better => "The agent refines this sound and gives you three versions to pick from"
+        .LayerBetter => "The agent refines this effect and gives you three versions to pick from"
+        .Master { i } => match i { 0u32 => "Loudness of the whole song", 1u32 => "How much the kick ducks everything else", 2u32 => "How long echoes repeat", _ => "Size of the reverb room" }
+        .Copy => "Copy the chosen place (Cmd C)"
+        .Paste => "Paste at the chosen bar (Cmd V)"
+        .Double => "Repeat the chosen bars right after (Cmd D)"
+        .Clear => "Empty the chosen place (Delete)"
+        .Mute { .. } => "Mute"
+        .Solo { .. } => "Hear only this"
+        .Vol { .. } => "Volume"
+        .Pan { .. } => "Left or right"
+        .Human => "Loosen the timing and touch in the chosen bars"
+        .Idea { .. } => "Pick this one. Hook and lead play together."
+        .Alone { i } => match i { 0u32 => "Hear hook and lead together", 1u32 => "Hear only the hook", _ => "Hear only the lead" }
+        .IdeaBuild => "Writes the drums, bass, chords and the whole form around what you picked"
+        .IdeaMore => "Writes a new set of hooks and leads"
+        .IdeaDone => "Keeps what you picked and goes back to the conversation"
+        .Remove => "Take the chosen channel out"
+        .Tight { on } => if on { "Strict: change only this exact place" } else { "Loose: change things around here, wherever it helps" }
+        _ => ""
+    }
+}
+
+fn Scene.tip(mut o: Scene, s: App) {
+    if s.drag.on || s.hover == .None || since(std.perf.now_ns(), s.hover_ns) < 450000000 { return }
+    let text = tip_for(s, s.hover)
+    if text.len() == 0 { return }
+    let w = text_w(text, 11.5) + 22.0
+    let x = std.num.clamp(s.mx - w * 0.3, 6.0, std.num.max(s.vw - w - 6.0, 6.0))
+    let y = if s.my + 48.0 > s.vh { s.my - 34.0 } else { s.my + 20.0 }
+    o.wipe(x, y, w, 25.0)
+    o.put(K_FLAT, x - 1.0, y - 1.0, w + 2.0, 27.0, 0x5A6C70u32, 1.0, [7.0, 0.0, 0.0, 0.0], 0u32)
+    o.put(K_FLAT, x, y, w, 25.0, 0x10181Bu32, 1.0, [6.0, 0.0, 0.0, 0.0], 0u32)
+    o.say(text, x, y + 5.0, w, 11.5, 1u8, INK, 1u8)
+}
+
+/// Text is drawn over every shape, so whatever lies under a floating card has to go.
+fn Scene.wipe(mut o: Scene, x: f32, y: f32, w: f32, h: f32) {
+    let kept: Vec<Label> = []
+    for l in o.labels {
+        let tw = std.num.min(text_w(l.text, l.size), l.w)
+        let lx = if l.align == 1u8 { l.x + (l.w - tw) * 0.5 } else if l.align == 2u8 { l.x + l.w - tw } else { l.x }
+        let clear = lx > x + w + 2.0 || lx + tw < x - 2.0 || l.y > y + h || l.y + l.size * 1.3 < y
+        if clear { kept.push(l.clone()) }
+    }
+    o.labels = move kept
+}
+
+/// The notes of the chosen channel, over all the chosen bars that fit.
+fn Scene.roll(mut o: Scene, s: App, f: Frame) {
+    let ti = s.tr.to_u64()
+    let tint = s.tint(ti)
+    let rh = f.roll_row
+    let high = rh * ROWS.to_f32()
+    let bw = f.roll_w / f.roll_bars.to_f32()
+    let y0 = f.in_y
+    for r in 0..ROWS {
+        let key = s.low + ROWS - 1u32 - r
+        let y = y0 + r.to_f32() * rh
+        let pc = key % 12u32
+        let black = pc == 1u32 || pc == 3u32 || pc == 6u32 || pc == 8u32 || pc == 10u32
+        o.put(K_KEY, GAP + 14.0, y, 46.0, rh, if s.song.in_key(key) { tint } else { 0u32 }, 1.0, [if black { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0], if s.ghost == key { 1u32 } else { 0u32 })
+        o.put(K_FLAT, f.roll_x, y + 0.5, f.roll_w, rh - 1.0, if s.song.in_key(key) { 0x2B343Au32 } else { 0x191E22u32 }, 1.0, [0.0, 0.0, 0.0, 0.0], 0u32)
+        if pc == s.song.root { o.say("${FLAT_NAMES[pc.to_u64()]}${key / 12u32 - 1u32}", if black { GAP + 16.0 } else { GAP + 32.0 }, y + rh * 0.5 - 6.5, 26.0, 9.5, 1u8, if black { INK } else { 0x15191Cu32 }, 2u8) }
+    }
+    let meters = s.song.meters(s.sel_from + f.roll_bars)
+    for b in 0..f.roll_bars {
+        let bx = f.roll_x + b.to_f32() * bw
+        for i in 0..16u32 { o.put(K_FLAT, bx + i.to_f32() * bw / 16.0 - 0.5, y0, if i == 0u32 && b > 0u32 { 1.5 } else { 1.0 }, high, if i == 0u32 { 0x6C7A80u32 } else { 0x000000u32 }, if i == 0u32 { 0.8 } else if i % 4u32 == 0u32 { 0.55 } else { 0.18 }, [0.0, 0.0, 0.0, 0.0], 0u32) }
+        let beats = meters[(s.sel_from + b).to_u64()]
+        if beats < 4u32 { o.put(K_FLAT, bx + (beats * 4u32).to_f32() * bw / 16.0, y0, (16u32 - beats * 4u32).to_f32() * bw / 16.0, high, 0x0C0F12u32, 0.8, [0.0, 0.0, 0.0, 0.0], 0u32) }
+    }
+    let (hb, ht) = s.head()
+    let here = s.playing && hb >= s.sel_from && hb < s.sel_from + f.roll_bars
+    let at = (hb.to_f32() - s.sel_from.to_f32()) * 384.0 + ht
+    if s.song.tracks[ti].is_tape() { o.tape_view(s, f); return }
+    let count: u64 = 0
+    for n in s.song.notes {
+        if n.bar < s.sel_from || n.bar >= s.sel_from + f.roll_bars || n.ch != s.tr { continue }
+        count += 1
+        if n.key < s.low || n.key >= s.low + ROWS { continue }
+        let from = ((n.bar - s.sel_from) * 384u32 + n.at).to_f32()
+        let x = f.roll_x + from / 384.0 * bw
+        let w = std.num.min(n.len.to_f32() / 384.0 * bw, f.roll_x + f.roll_w - x)
+        let y = y0 + (s.low + ROWS - 1u32 - n.key).to_f32() * rh
+        let ringing = here && at >= from && at < from + n.len.to_f32()
+        o.put(K_NOTE, x + 1.0, y + 0.5, std.num.max(w - 2.0, 3.0), rh - 1.0, tint, 1.0, [n.vel, 3.0, 0.0, 0.0], if ringing { 1u32 } else { 0u32 })
+        if n.art > 0u32 && w > 30.0 { o.say(ARTS[n.art.to_u64()].lower(), x + 5.0, y + rh * 0.5 - 6.0, 40.0, 9.0, 1u8, 0x15191Cu32, 0u8) }
+    }
+    if count == 0 { o.say("Nothing here yet. Click to write a note.", f.roll_x, y0 + high * 0.5 - 9.0, f.roll_w, 13.0, 1u8, 0x9AA5AAu32, 1u8) }
+    if here { o.put(K_HEAD, f.roll_x + at / 384.0 * bw - 1.0, y0 - 2.0, 2.0, high + 4.0, INK, 1.0, [0.0, 0.0, 0.0, 0.0], 0u32) }
+    o.hit(.Keys, GAP + 14.0, y0, 46.0, high)
+    o.hit(.Roll, f.roll_x, y0, f.roll_w, high)
+}
+
+/// A row of ready-made parts with its name in front.
+fn Scene.chips(mut o: Scene, s: App, x: f32, y: f32, w: f32, title: str, names: [str], per: u64, act: u32, tint: u32) {
+    o.say(title, x, y + 4.0, 64.0, 12.0, 1u8, tint, 0u8)
+    let each = (w - 66.0) / per.to_f32()
+    for i in 0..names.len {
+        let k = i.to_u32()
+        let a: Act = match act { 1u32 => .Chord { i: k }, 2u32 => .Bass { i: k }, 3u32 => .Comp { i: k }, 4u32 => .Line { i: k }, 5u32 => .Arp { i: k }, _ => .Riff { i: k } }
+        let bx = x + 66.0 + (i % per).to_f32() * each
+        o.button(s, a, bx, y + (i / per).to_f32() * 27.0, each - 4.0, 23.0, "", false, tint)
+        o.say(names[i], bx, y + (i / per).to_f32() * 27.0 + 4.5, each - 4.0, if text_w(names[i], 11.5) > each - 8.0 { 10.0 } else { 11.5 }, 1u8, INK, 1u8)
+    }
+}
+
+/// What the chord field shows while it is empty: the chords of the chosen bars.
+pub fn App.chord_hint(s: App) -> str {
+    let out = ""
+    let bar: u32 = 9999u32
+    for c in s.song.changes {
+        if c.bar < s.sel_from || c.bar > s.sel_to { continue }
+        if bar != 9999u32 { out.push(if c.bar == bar { " " } else { " | " }) }
+        bar = c.bar
+        out.push(c.name)
+    }
+    if out.len() == 0 { "Type chords: Am | F | C | G" } else { clip_to(out, 12.0, 250.0) }
+}
+
+/// Quick parts without the AI: drums and big moments on the left, everything with a pitch on the right.
+fn Scene.parts(mut o: Scene, s: App, f: Frame) {
+    let y = f.in_y + 4.0
+    let x = GAP + 16.0
+    let w = f.col_w / 4.0
+    o.say("Drums", x, y, 100.0, 12.0, 1u8, TINTS[5], 0u8)
+    for i in 0..BEATS.len.to_u32() { o.button(s, .Beat { i }, x + (i % 4u32).to_f32() * w, y + 22.0 + (i / 4u32).to_f32() * 40.0, w - 6.0, 34.0, BEATS[i.to_u64()], false, TINTS[5]) }
+    o.say("Moments", x, y + 156.0, 100.0, 12.0, 1u8, TINTS[1], 0u8)
+    for i in 0..MOMENTS.len.to_u32() { o.button(s, .Moment { i }, x + i.to_f32() * w, y + 178.0, w - 6.0, 34.0, MOMENTS[i.to_u64()], false, TINTS[1]) }
+    let me = s.song.tracks[s.tr.to_u64()].name.clone()
+    o.say(clip_to("Notes of $me in these bars", 12.0, f.col_w - 10.0), x, y + 232.0, f.col_w, 12.0, 1u8, INK, 0u8)
+    o.button(s, .Shift { by: -12i32 }, x, y + 252.0, w - 6.0, 26.0, "Octave down", false, INK)
+    o.button(s, .Shift { by: 12i32 }, x + w, y + 252.0, w - 6.0, 26.0, "Octave up", false, INK)
+    o.button(s, .Human, x + w * 2.0, y + 252.0, w * 2.0 - 6.0, 26.0, "Loosen", false, INK)
+    let c = f.col_x
+    o.chips(s, c, y, f.col_w, "Chords", PROGS, 6, 1u32, 0xE8CF9Au32)
+    o.put(K_FLAT, c + 66.0, y + 28.0, f.col_w - 70.0, 24.0, 0x0C0F12u32, 0.85, [5.0, 0.0, 0.0, 0.0], 0u32)
+    o.chips(s, c, y + 66.0, f.col_w, "Rhythm", COMPS, 5, 3u32, TINTS[2])
+    o.chips(s, c, y + 102.0, f.col_w, "Bass", BASSES, 6, 2u32, TINTS[4])
+    o.chips(s, c, y + 138.0, f.col_w, "Arp", ARPS, 5, 5u32, TINTS[3])
+    o.chips(s, c, y + 174.0, f.col_w, "Lead", LINES, 4, 4u32, TINTS[0])
+    o.chips(s, c, y + 210.0, f.col_w, "Guitar", RIFFS, 5, 6u32, TINTS[6])
+}
+
+/// How the chosen bars are played, and the mix of the whole song.
+fn Scene.feels(mut o: Scene, s: App, f: Frame) {
+    let x = GAP + 16.0
+    let y = f.in_y + 4.0
+    let w = f.col_w / 4.0
+    let now = s.song.feel_at(s.sel_from)
+    let name = if now is .Some(g) { g.name.clone() } else { "" }
+    o.say("Feel of these bars", x, y, 200.0, 12.0, 1u8, INK, 0u8)
+    // Without the one that changes key: the key is settled with the hook.
+    for q in 0..FEELS.len.to_u32() - 1u32 {
+        let i = if q >= 9u32 { q + 1u32 } else { q }
+        let k = i.to_u64()
+        o.button(s, .Feel { i }, x + (q % 4u32).to_f32() * w, y + 22.0 + (q / 4u32).to_f32() * 32.0, w - 6.0, 27.0, FEELS[k], name == FEELS[k], feel_tint(FEELS[k]))
+    }
+    o.button(s, .Plain, x, y + 124.0, w - 6.0, 27.0, "As written", now.is_none(), INK)
+    let g = s.feel_now()
+    o.say("Beats in a bar", x + w * 2.0 - 104.0, y + 130.0, 96.0, 12.0, 1u8, DIM, 2u8)
+    for i in 0..4u32 { o.button(s, .Beats { i: i + 2u32 }, x + w * 2.0 + i.to_f32() * w * 0.5, y + 124.0, w * 0.5 - 6.0, 27.0, "${i + 2u32}", g.beats == i + 2u32, AMBER) }
+    let vals: [f32; 7] = [g.swing, g.lay, g.loose, (g.pace - 0.4) / 2.1, g.rise * 0.5 + 0.5, (g.lift.to_f32() + 12.0) / 24.0, g.sweep * 0.5 + 0.5]
+    let names: [str; 7] = ["Swing", "Lay back", "Loose", "${std.f32.round(s.song.bpm * g.pace).to_i32()} BPM", if g.rise > 0.02 { "Builds" } else if g.rise < -0.02 { "Fades" } else { "Rise" }, "Key", if g.sweep > 0.02 { "Opens" } else if g.sweep < -0.02 { "Thins" } else { "Filter" }]
+    let step = (f.col_w - 6.0) / 6.0
+    for q in 0..6u32 { let i = if q == 5u32 { 6u32 } else { q }; o.knob(s, .Groove { i }, x + step * (q.to_f32() + 0.5), y + 176.0, 44.0, vals[i.to_u64()], names[i.to_u64()], if now.is_some() { feel_tint(name) } else { DIM }, i >= 4u32) }
+    let c = f.col_x
+    o.say("Mix of the whole song", c, y, 200.0, 12.0, 1u8, INK, 0u8)
+    let mix: [f32; 4] = [s.song.master, s.song.duck, s.song.echo, s.song.room]
+    let mixes: [str; 4] = ["Loudness", "Pump", "Echo", "Room"]
+    let each = f.col_w / 6.0
+    for i in 0..4u32 { o.knob(s, .Master { i }, c + each * (i.to_f32() + 0.5), y + 24.0, 52.0, mix[i.to_u64()], mixes[i.to_u64()], AMBER, false) }
+    o.knob(s, .Swing, c + each * 4.5, y + 24.0, 52.0, s.song.swing, "Swing", AMBER, false)
+    o.knob(s, .Bpm, c + each * 5.5, y + 24.0, 52.0, (s.song.bpm - 40.0) / 280.0, "${std.f32.round(s.song.bpm).to_i32()} BPM", AMBER, false)
+    o.say("Hear the whole song another way", c, y + 118.0, 300.0, 12.0, 1u8, INK, 0u8)
+    for i in 0..6u32 { o.button(s, .Globe { i }, c + (i % 3u32).to_f32() * f.col_w / 3.0, y + 140.0 + (i / 3u32).to_f32() * 34.0, f.col_w / 3.0 - 6.0, 29.0, if i == G_STYLE { "Restyle" } else { "${GLOBES[i.to_u64()]}: ${globe_word(s.song, i)}" }, false, TINTS[(i * 2u32 + 1u32).to_u64() % 12]) }
+}
+
+/// Every sound there is, by family, each with a record it is known from. The chosen channel can wear any of them.
+fn Scene.browser(mut o: Scene, s: App, f: Frame, tint: u32) {
+    let x = f.shelf_x
+    let y = f.in_y + PLUG_Y
+    let list = sounds()
+    let now = s.song.tracks[s.tr.to_u64()].preset.clone()
+    o.hit(.Shelf, x, y, f.shelf_w, f.ed_y + f.ed_h - 10.0 - y)
+    let fam = s.family_now()
+    let gw = std.num.min(f.shelf_w / GROUPS.len.to_f32(), 84.0)
+    for g in 0..GROUPS.len.to_u32() { o.button(s, .Family { i: g }, x + g.to_f32() * gw, y, gw - 3.0, 24.0, "", g == fam, if g == 0u32 { AMBER } else { INK }); o.say(GROUPS[g.to_u64()], x + g.to_f32() * gw - 2.0, y + 5.0, gw + 1.0, 11.0, 1u8, if g == fam { 0x15191Cu32 } else { INK }, 1u8) }
+    let mine = family(fam)
+    let rows = (mine.len() + f.shelf_cols - 1) / f.shelf_cols
+    let top = std.num.clamp(s.shelf, 0.0, std.num.max(rows.to_f32() - f.shelf_rows.to_f32(), 0.0))
+    let first = std.f32.floor(top).to_u64() * f.shelf_cols
+    let cw = (f.shelf_w - 10.0) / f.shelf_cols.to_f32()
+    for k in 0..f.shelf_rows * f.shelf_cols {
+        if first + k >= mine.len() { break }
+        let i = mine[first + k]
+        let p = list[i.to_u64()].clone()
+        let bx = x + (k % f.shelf_cols).to_f32() * cw
+        let by = y + 34.0 + (k / f.shelf_cols).to_f32() * SHELF_H
+        let on = p.name == now
+        o.button(s, .Sound { i }, bx, by, cw - 5.0, SHELF_H - 4.0, "", on, tint)
+        let ink: u32 = if on { 0x15191Cu32 } else { INK }
+        let more = p.like.len() > 0
+        o.say(clip_to(p.name, 12.0, cw - 24.0), bx + 9.0, by + (if more { 3.0 } else { 9.0 }), cw - 16.0, 12.0, 1u8, ink, 0u8)
+        if more { o.say(clip_to(p.like, 10.0, cw - 24.0), bx + 9.0, by + 17.5, cw - 16.0, 10.0, 0u8, if on { 0x2A3338u32 } else { 0xCDD6D9u32 }, 0u8) }
+    }
+    o.scroller(x + f.shelf_w - 5.0, y + 34.0, f.shelf_rows.to_f32() * SHELF_H - 4.0, rows, f.shelf_rows, top)
+}
+
+/// Chips laid out left to right over as many rows as they need. Returns the height used.
+fn Scene.chip_rows(mut o: Scene, s: App, x: f32, y: f32, w: f32, list: [u32], here: bool, draw: bool) -> f32 {
+    let cx: f32 = 0.0
+    let cy: f32 = 0.0
+    for i in list {
+        let name = CHIPS[i.to_u64()].0.clone()
+        let bw = text_w(name, 12.0) + 22.0
+        if cx > 0.0 && cx + bw > w { cx = 0.0; cy += 31.0 }
+        if draw {
+            let hot = inside(s, x + cx, y + cy, bw, 26.0)
+            o.put(K_FLAT, x + cx, y + cy, bw, 26.0, if hot { 0x5CF2D6u32 } else { 0xFFFFFFu32 }, if hot { 0.28 } else { 0.11 }, [13.0, 0.0, 0.0, 0.0], 0u32)
+            o.say(name, x + cx, y + cy + 5.0, bw, 12.0, 1u8, INK, 1u8)
+            o.hit(.Chip { i, here }, x + cx, y + cy, bw, 26.0)
+        }
+        cx += bw + 6.0
+    }
+    if list.len == 0 { 0.0 } else { cy + 26.0 }
+}
+
+/// The folded conversation: a strip that still glows while the AI writes.
+fn Scene.strip(mut o: Scene, s: App, f: Frame) {
+    let x = f.ai_x
+    let busy = s.ai_job != 0u32
+    o.put(K_AURA, x, TOP, STRIP_W, f.h - GAP - TOP, 0x35C4AFu32, 1.0, [s.level, if busy { 1.0 } else { 0.0 }, 0.0, 0.0], 0u32)
+    o.hit(.Fold, x, TOP, STRIP_W, f.h - GAP - TOP)
+    o.say("‹", x, TOP + 6.0, STRIP_W, 26.0, 1u8, INK, 1u8)
+    let word: [str; 4] = ["C", "H", "A", "T"]
+    for i in 0..4u64 { o.say(word[i], x, TOP + 48.0 + i.to_f32() * 20.0, STRIP_W, 14.0, 16u8, INK, 1u8) }
+    // What it says still shows for a while.
+    let fresh = s.said_ns != 0 && since(std.perf.now_ns(), s.said_ns) < 14000000000
+    if !busy && !fresh { return }
+    let text = if busy { "The agent is writing, ${since(std.perf.now_ns(), s.ai_ns) / 1000000000} s" } else if s.talk.is_empty() { s.status.clone() } else { s.talk[s.talk.len() - 1].text.clone() }
+    let lines = wrap(text, 13.0, 320.0)
+    let n = std.num.min(lines.len(), 5)
+    let h = n.to_f32() * 18.0 + 20.0
+    let y = TOP + 6.0
+    o.wipe(x - 362.0, y, 352.0, h)
+    o.put(K_CARD, x - 362.0, y, 352.0, h, 0x35C4AFu32, 1.0, [0.0, 0.0, 0.0, 0.0], 0u32)
+    o.hit(.Fold, x - 362.0, y, 352.0, h)
+    for i in 0..n { o.say(if i == 4 && lines.len() > 5 { "${lines[i]}..." } else { lines[i].clone() }, x - 346.0, y + 9.0 + i.to_f32() * 18.0, 330.0, 13.0, 0u8, INK, 0u8) }
+}
+
+/// The conversation: the brightest thing on the screen, and the way to start.
+fn Scene.talk(mut o: Scene, s: App, f: Frame) {
+    let x = f.ai_x
+    let busy = s.ai_job != 0u32
+    let h = f.h - GAP - TOP
+    o.put(K_AURA, x, TOP, AI_W, h, 0x35C4AFu32, 1.0, [s.level, if busy { 1.0 } else { 0.0 }, if s.talk.is_empty() { 0.0 } else { 1.0 }, 0.0], 0u32)
+    o.hit(.Talk, x, TOP, AI_W, h)
+    // A way to fold all this away.
+    o.put(K_FLAT, x + AI_W - 42.0, TOP + 14.0, 28.0, 26.0, 0xFFFFFFu32, if inside(s, x + AI_W - 42.0, TOP + 14.0, 28.0, 26.0) { 0.24 } else { 0.12 }, [13.0, 0.0, 0.0, 0.0], 0u32)
+    o.say("›", x + AI_W - 42.0, TOP + 14.0, 28.0, 17.0, 1u8, INK, 1u8)
+    o.hit(.Fold, x + AI_W - 42.0, TOP + 14.0, 28.0, 26.0)
+    // From the bottom up: status, the prompt, ready-made requests, then the conversation.
+    let (_, ask_y, _, ask_h) = s.pen_box()
+    o.put(K_ASK, x + 14.0, ask_y, AI_W - 28.0, ask_h, 0x5CF2D6u32, 1.0, [if busy { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0], if inside(s, x + 14.0, ask_y, AI_W - 28.0, ask_h) { 2u32 } else { 0u32 })
+    if s.setup || s.lock.len() == 0 { o.pen(s, s.pen_hint()) }
+    if busy { o.button(s, .Stop, x + AI_W - 76.0, ask_y + ask_h - 42.0, 52.0, 32.0, "Stop", false, 0xFF6A48u32) }
+    else { o.button(s, .Ask { here: false }, x + AI_W - 76.0, ask_y + ask_h - 42.0, 52.0, 32.0, "Send", s.wish.trim().len() > 0, 0x5CF2D6u32) }
+    o.say(clip_to(s.status, 11.5, AI_W - 62.0), x + 20.0, f.h - GAP - 27.0, AI_W - 40.0, 11.5, 1u8, if s.bad { 0xFF9C80u32 } else { 0xC9D3D6u32 }, 0u8)
+    let fresh = s.song.used() == 0u32
+    let list: Vec<u32> = if fresh { if s.start_shown() { [] } else { [0u32, 1u32, 2u32, 3u32, 4u32, 22u32] } } else if s.step() < 9u32 { [] } else { [] }
+    let ch = o.chip_rows(s, x + 16.0, 0.0, AI_W - 32.0, list, false, false)
+    let chips_y = ask_y - 14.0 - ch
+    let _ = o.chip_rows(s, x + 16.0, chips_y, AI_W - 32.0, list, false, true)
+    if !fresh && !busy && s.step() > 9u32 && !s.takes.on && !(s.ideas.on && !s.ideas_shown()) { chips_y -= o.spark_cards(s, x + 16.0, chips_y, AI_W - 32.0, if h > 640.0 { 3 } else { 2 }) }
+    if s.ideas.on && !s.ideas_shown() && !s.starting { chips_y -= 44.0; o.button(s, .IdeaOpen, x + 16.0, chips_y, AI_W - 32.0, 34.0, if s.ideas.fresh { "Continue setup" } else { "Hooks and leads" }, false, 0x5CF2D6u32) }
+    if s.talk.is_empty() {
+        o.say(if fresh { "What kind of song" } else { "What should" }, x + 20.0, TOP + 52.0, 360.0, 38.0, 16u8, INK, 0u8)
+        o.say(if fresh { "do you want?" } else { "we change?" }, x + 20.0, TOP + 92.0, 360.0, 38.0, 16u8, INK, 0u8)
+        let lines = wrap(if fresh { "Name a song you love, an artist or a mood. I write a few hooks and leads in that spirit, you pick by ear, and I build the rest of the song around your pick." } else { "Say it here, or right-click any place in the song to change just that. Ask for a hook to get a few to choose from." }, 14.5, AI_W - 48.0)
+        for i in 0..lines.len() { o.say(lines[i], x + 20.0, TOP + 150.0 + i.to_f32() * 22.0, AI_W - 34.0, 14.5, 0u8, 0xD5DCDCu32, 0u8) }
+        if fresh {
+            o.say("Or open the demo track", x + 20.0, chips_y - 26.0, 160.0, 12.0, 1u8, if inside(s, x + 16.0, chips_y - 30.0, 170.0, 24.0) { 0x5CF2D6u32 } else { 0xB4BDC2u32 }, 0u8)
+            o.hit(.Demo, x + 16.0, chips_y - 30.0, 170.0, 24.0)
+        }
+        return
+    }
+    o.say("Heartbeat", x + 20.0, TOP + 13.0, 160.0, 20.0, 16u8, INK, 0u8)
+    let y = chips_y - 14.0
+    if busy {
+        let secs = since(std.perf.now_ns(), s.ai_ns) / 1000000000
+        y -= 22.0
+        o.say("The agent is writing, ${secs} s", x + 20.0, y, 300.0, 13.0, 1u8, 0x5CF2D6u32, 0u8)
+        y -= 8.0
+    }
+    let i = s.talk.len()
+    while i > 0 {
+        i -= 1
+        let lines = wrap(s.talk[i].text, 14.0, if s.talk[i].me { AI_W - 100.0 } else { AI_W - 52.0 })
+        let me = s.talk[i].me
+        let about = me && s.talk[i].about.len() > 0
+        let th = lines.len().to_f32() * 20.0
+        let box_h = th + (if me { 18.0 } else { 6.0 }) + (if about { 17.0 } else { 0.0 })
+        if y - box_h < TOP + 50.0 { break }
+        y -= box_h
+        // Older messages fade.
+        let ink = if s.talk.len() - i > 4 { 0xA2ADB0u32 } else { INK }
+        if me {
+            let widest: f32 = 0.0
+            for l in lines { widest = std.num.max(widest, text_w(l, 14.0)) }
+            if about { widest = std.num.max(widest, text_w(s.talk[i].about, 11.0)) }
+            let bw = std.num.min(widest + 26.0, AI_W - 70.0)
+            let bx = x + AI_W - 16.0 - bw
+            o.put(K_FLAT, bx, y, bw, box_h, 0xFFFFFFu32, 0.13, [12.0, 0.0, 0.0, 0.0], 0u32)
+            if about { o.say(s.talk[i].about, bx + 12.0, y + 7.0, bw, 11.0, 1u8, 0x5CF2D6u32, 0u8) }
+            for k in 0..lines.len() { o.say(lines[k], bx + 12.0, y + (if about { 25.0 } else { 8.0 }) + k.to_f32() * 20.0, AI_W - 80.0, 14.0, 0u8, ink, 0u8) }
+        } else {
+            for k in 0..lines.len() { o.say(lines[k], x + 20.0, y + 3.0 + k.to_f32() * 20.0, AI_W - 34.0, 14.0, 0u8, ink, 0u8) }
+        }
+        y -= 12.0
+    }
+}
+
+/// The small prompt that opens where the pointer is.
+fn Scene.popover(mut o: Scene, s: App) {
+    let x = s.pop.x
+    let y = s.pop.y
+    o.wipe(x, y, POP_W, s.pop.h)
+    o.put(K_CARD, x, y, POP_W, s.pop.h, 0x35C4AFu32, 1.0, [0.0, 0.0, 0.0, 0.0], 0u32)
+    o.hit(.Card, x, y, POP_W, s.pop.h)
+    let about = if s.strict || s.pop.scope.all { s.pop.scope.about.clone() } else { "Around ${s.pop.scope.about}" }
+    o.say(clip_to(about, 13.0, POP_W - 150.0), x + 16.0, y + 11.0, POP_W - 136.0, 13.0, 3u8, 0x5CF2D6u32, 0u8)
+    o.put(K_FLAT, x + POP_W - 122.0, y + 8.0, 110.0, 22.0, 0x000000u32, 0.35, [11.0, 0.0, 0.0, 0.0], 0u32)
+    let modes: [str; 2] = ["Loose", "Strict"]
+    for i in 0..2u32 {
+        let on = s.strict == (i == 1u32)
+        let bx = x + POP_W - 121.0 + i.to_f32() * 54.0
+        o.put(K_FLAT, bx, y + 9.0, 54.0, 20.0, 0xFFFFFFu32, if on { 0.28 } else if inside(s, bx, y + 9.0, 54.0, 20.0) { 0.12 } else { 0.0 }, [10.0, 0.0, 0.0, 0.0], 0u32)
+        o.say(modes[i.to_u64()], bx, y + 12.0, 54.0, 11.0, 1u8, if on { INK } else { 0x9AA5A9u32 }, 1u8)
+        o.hit(.Tight { on: i == 1u32 }, bx, y + 8.0, 54.0, 22.0)
+    }
+    o.put(K_ASK, x + 12.0, y + 36.0, POP_W - 24.0, 44.0, 0x5CF2D6u32, 1.0, [0.0, 0.0, 0.0, 0.0], 2u32)
+    o.button(s, .Ask { here: true }, x + POP_W - 70.0, y + 43.0, 50.0, 30.0, "Send", s.aside.trim().len() > 0, 0x5CF2D6u32)
+    let _ = o.chip_rows(s, x + 14.0, y + 94.0, POP_W - 20.0, s.pop.chips, true, true)
+    if !s.pop.feels { return }
+    // The feels most often wanted, a press away. The rest are under Feel.
+    let some: [u32; 6] = [4u32, 5u32, 1u32, 7u32, 8u32, 6u32]
+    let now = if s.song.feel_at(s.pop.scope.from) is .Some(g) { g.name.clone() } else { "" }
+    let cx = x + 14.0
+    let cy = y + POP_H - 4.0
+    for i in some {
+        let name = FEELS[i.to_u64()].clone()
+        let w = text_w(name, 11.5) + 16.0
+        let on = name == now
+        o.put(K_FLAT, cx, cy, w, 24.0, feel_tint(name), if on { 0.75 } else if inside(s, cx, cy, w, 24.0) { 0.5 } else { 0.25 }, [6.0, 0.0, 0.0, 0.0], 0u32)
+        o.say(name, cx, cy + 4.5, w, 11.5, 1u8, if on { 0x15191Cu32 } else { INK }, 1u8)
+        o.hit(.Feel { i }, cx, cy, w, 24.0)
+        cx += w + 5.0
+    }
+}

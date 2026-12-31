@@ -1,0 +1,190 @@
+/// Effects as the person sees them: layers stacked on a channel or on the whole mix. A layer is one effect,
+/// or a few that work as one, with a name and one dial for how much of it is heard.
+namespace seahawk
+
+@derive(std.Json, Eq)
+pub struct Part { pub kind: u32, pub p: Vec<f32> = [] }
+
+@derive(std.Json, Eq)
+pub struct Layer {
+    pub name: str
+    pub on: bool = true
+    /// Dry at 0, only the effect at 1.
+    pub mix: f32 = 1.0
+    /// It came with the instrument, and leaves with it.
+    pub own: bool = false
+    pub parts: Vec<Part> = []
+}
+
+pub const MAX_LAYERS: u64 = 8
+
+/// The name of each effect the engine has, in the order of its numbers, and what its dials do.
+pub const EFFECTS: [str; 25] = ["", "Wah", "Octave", "Fuzz", "Phaser", "Chorus", "Chop", "Tube", "Tape", "Crush", "Rotary", "Low-pass", "High-pass", "Band", "Echo", "Space", "Pump", "Flanger", "Squash", "Ring", "Vowel", "Tone", "Wide", "Shift", "Stutter"]
+pub const DIALS: [[str; 4]; 25] = [
+    ["", "", "", ""], ["Depth", "Rate", "", ""], ["Level", "", "", ""], ["Gain", "Tone", "", ""], ["Depth", "Speed", "", ""], ["Width", "Speed", "", ""]
+    ["Depth", "Rate", "", ""], ["Drive", "Tone", "", ""], ["Age", "Wobble", "", ""], ["Rough", "Bits", "", ""], ["Speed", "", "", ""]
+    ["Cutoff", "Reso", "Move", "Rate"], ["Cutoff", "Reso", "Move", "Rate"], ["Cutoff", "Reso", "Move", "Rate"]
+    ["Level", "Time", "Repeats", "Dirt"], ["Level", "Size", "Bright", "Gate"], ["Depth", "Rate", "Swell", ""], ["Depth", "Speed", "Edge", ""], ["Amount", "Speed", "", ""]
+    ["Pitch", "Amount", "", ""], ["Vowel", "Move", "Rate", "Sharp"], ["Lows", "Mids", "Highs", ""], ["Width", "Depth", "", ""], ["Pitch", "Level", "", ""], ["Length", "Slice", "", ""]
+]
+/// Where the dials start.
+const REST: [[f32; 4]; 25] = [
+    [0.5; 4], [0.5, 0.58, 0.5, 0.5], [0.5; 4], [0.5; 4], [0.5; 4], [0.5; 4]
+    [0.7, 1.0, 0.5, 0.5], [0.5, 1.0, 0.5, 0.5], [0.5; 4], [0.5; 4], [0.6, 0.5, 0.5, 0.5]
+    [0.6, 0.3, 0.0, 0.45], [0.35, 0.2, 0.0, 0.45], [0.55, 0.4, 0.0, 0.45]
+    [0.4, 0.75, 0.45, 0.2], [0.4, 0.6, 0.5, 0.0], [0.7, 0.72, 0.6, 0.5], [0.6, 0.35, 0.6, 0.5], [0.5; 4]
+    [0.45, 0.6, 0.5, 0.5], [0.4, 0.7, 0.58, 0.5], [0.5; 4], [0.6, 0.4, 0.5, 0.5], [1.0, 0.35, 0.5, 0.5], [0.3, 0.6, 0.5, 0.5]
+]
+/// What each does, for the tips.
+pub const EFFECT_TIPS: [str; 25] = ["", "a filter that opens and closes", "adds a note below", "thick distortion", "a slow swirl", "wide and shimmering", "cuts the sound in time", "warm drive", "wobble and age", "an old sampler", "a turning speaker, fast above the middle", "takes the highs away", "takes the lows away", "leaves only the middle", "repeats in time with the song", "a room around the sound, from a closet to a cathedral", "ducks on the beat and swells back", "a jet passing over", "evens out loud and quiet", "metallic and robotic", "makes the sound talk", "lows, mids and highs", "spreads the sound to both sides", "adds the same sound higher or lower", "repeats the end of every bar"]
+
+fn part(kind: u32, some: [f32]) -> Part {
+    let p: Vec<f32> = []
+    for i in 0..4u64 { p.push(if i < some.len { some[i] } else { REST[kind.to_u64()][i] }) }
+    Part { kind, p: move p }
+}
+
+pub fn Layer.of(name: str, mix: f32, move parts: Vec<Part>) -> Layer { Layer { name: name.clone(), mix, parts: move parts } }
+
+/// Ready-made layers, one press away. The first few are shown next to the stack.
+pub fn racks() -> Vec<(Layer, str)> {
+    [
+        (Layer.of("Dub echo", 1.0, [part(14u32, [0.5, 0.75, 0.68, 0.5]), part(13u32, [0.6, 0.1, 0.25, 0.3])]), "Dirty repeats that drift away")
+        (Layer.of("Cathedral", 1.0, [part(15u32, [0.6, 1.0, 0.45, 0.0])]), "A huge stone room")
+        (Layer.of("Underwater", 1.0, [part(11u32, [0.42, 0.45, 0.25, 0.3]), part(5u32, [0.8, 0.35])]), "Dark, slow and wobbling")
+        (Layer.of("Big pump", 1.0, [part(16u32, [0.85, 0.72, 0.65])]), "Breathes on every beat")
+        (Layer.of("Lo-fi tape", 1.0, [part(8u32, [0.75, 0.8]), part(9u32, [0.25, 0.4]), part(21u32, [0.4, 0.6, 0.35])]), "A worn cassette")
+        (Layer.of("Old radio", 1.0, [part(12u32, [0.5, 0.3]), part(11u32, [0.68, 0.35]), part(7u32, [0.8, 0.8])]), "Small, thin and crackling with drive")
+        (Layer.of("Jet", 1.0, [part(17u32, [0.8, 0.25, 0.8])]), "A plane passes over")
+        (Layer.of("Talking", 1.0, [part(7u32, [0.6, 1.0]), part(20u32, [0.4, 0.9, 0.58, 0.7])]), "Says a, e, i, o, u")
+        (Layer.of("Gated eighties", 1.0, [part(15u32, [0.7, 0.75, 0.75, 1.0])]), "A big room, cut off short")
+        (Layer.of("Shimmer", 0.8, [part(23u32, [1.0, 0.4]), part(15u32, [0.6, 0.95, 0.7, 0.0])]), "An octave of light above it")
+        (Layer.of("Wide open", 1.0, [part(22u32, [0.75, 0.4]), part(5u32, [0.35, 0.3])]), "From edge to edge")
+        (Layer.of("Trance gate", 1.0, [part(6u32, [0.9, 1.0]), part(14u32, [0.3, 0.75, 0.4, 0.0])]), "Chopped in time, with an echo")
+        (Layer.of("Stutter fill", 1.0, [part(24u32, [0.15, 0.6])]), "Repeats the end of every bar")
+        (Layer.of("Punch", 1.0, [part(18u32, [0.55, 0.4]), part(21u32, [0.58, 0.45, 0.6])]), "Tight, loud and close")
+        (Layer.of("Warm glue", 1.0, [part(7u32, [0.35, 0.8]), part(18u32, [0.3, 0.6])]), "Rounder and fuller")
+        (Layer.of("Acid bite", 1.0, [part(3u32, [0.45, 0.75]), part(11u32, [0.6, 0.75, 0.45, 0.45])]), "Drive into a squelching filter")
+        (Layer.of("Robot", 0.85, [part(19u32, [0.35, 0.8]), part(9u32, [0.35, 0.5])]), "Metal and circuits")
+        (Layer.of("Broken speaker", 1.0, [part(3u32, [0.8, 0.45]), part(12u32, [0.3, 0.2])]), "Torn and angry")
+        (Layer.of("Slap echo", 1.0, [part(14u32, [0.55, 0.0, 0.1, 0.35])]), "One quick answer from a wall")
+        (Layer.of("Dream wash", 0.8, [part(4u32, [0.6, 0.3]), part(14u32, [0.4, 1.0, 0.6, 0.1]), part(15u32, [0.6, 1.0, 0.6, 0.0])]), "Everything melts together")
+        (Layer.of("Wobble", 1.0, [part(11u32, [0.45, 0.65, 0.9, 0.86])]), "A filter that swings in time")
+        (Layer.of("Night club next door", 1.0, [part(11u32, [0.24, 0.1]), part(15u32, [0.3, 0.4, 0.1, 0.0])]), "Heard through the wall")
+        (Layer.of("Telephone", 1.0, [part(13u32, [0.56, 0.35]), part(9u32, [0.3, 0.45])]), "A voice on the line")
+        (Layer.of("Spinning organ", 1.0, [part(10u32, [0.8]), part(7u32, [0.4, 0.9])]), "A speaker that turns")
+    ]
+}
+
+/// Every layer that is on, as the engine wants them.
+fn stages(layers: Vec<Layer>, front: bool, mut out: Vec<seahawk.dsp.Stage>) -> (u32, u32) {
+    let n: u32 = 0u32
+    let pre: u32 = 0u32
+    // In front of an amp: what guitarists put there. Without one, the stack plays as it is written.
+    for turn in 0..2u32 {
+        for l in layers {
+            if !l.on || l.parts.is_empty() { continue }
+            let floor = front
+            for p in l.parts { if !(p.kind == 1u32 || p.kind == 2u32 || p.kind == 3u32 || p.kind == 7u32) { floor = false } }
+            if floor != (turn == 0u32) { continue }
+            if n + l.parts.len().to_u32() > seahawk.dsp.STAGES.to_u32() { continue }
+            for i in 0..l.parts.len() {
+                let p = l.parts[i].p
+                out.push(seahawk.dsp.Stage { kind: l.parts[i].kind, first: if i == 0 { 1u32 } else { 0u32 }, last: if i + 1 == l.parts.len() { 1u32 } else { 0u32 }, mix: l.mix, a: p[0], b: p[1], c: p[2], d: p[3] })
+                n += 1u32
+            }
+        }
+        if turn == 0u32 { pre = n }
+    }
+    (n, pre)
+}
+
+/// Makes a stack read from outside safe to play.
+pub fn mend_layers(mut all: Vec<Layer>) {
+    let out: Vec<Layer> = []
+    let used: u64 = 0
+    for l in all {
+        let parts: Vec<Part> = []
+        for q in l.parts {
+            if q.kind == 0u32 || q.kind >= seahawk.dsp.EFFECTS || used >= seahawk.dsp.STAGES { continue }
+            let vals: Vec<f32> = []
+            for i in 0..4u64 { vals.push(if i < q.p.len() { unit(q.p[i]) } else { REST[q.kind.to_u64()][i] }) }
+            parts.push(Part { kind: q.kind, p: move vals })
+            used += 1
+        }
+        if parts.is_empty() || out.len() >= MAX_LAYERS { continue }
+        let name = short(l.name, 24)
+        if name.len() == 0 { name = EFFECTS[parts[0].kind.to_u64()].clone() }
+        out.push(Layer { name, on: l.on, mix: unit(l.mix), own: l.own, parts: move parts })
+    }
+    all = move out
+}
+
+/// The pedals that come with an instrument, or that an older song had: a bit for each, and how far it is turned up.
+pub fn pedal_layers(bits: u32, amounts: [f32]) -> Vec<Layer> {
+    let out: Vec<Layer> = []
+    // The order they always stood in.
+    for k in [7u32, 1u32, 2u32, 3u32, 9u32, 4u32, 5u32, 6u32, 10u32, 8u32] {
+        let i = (k - 1u32).to_u64()
+        if bits & (1u32 << (k - 1u32)) == 0u32 || i >= amounts.len { continue }
+        let x = amounts[i]
+        // Fuzz, crush and tape were one dial; the second one follows it to sound the same.
+        let two = match k { 3u32 => 0.5, 9u32 => 0.25 + x * 0.75, 8u32 => x, _ => REST[k.to_u64()][1] }
+        out.push(Layer { name: EFFECTS[k.to_u64()].clone(), own: true, parts: [part(k, [x, two])] })
+    }
+    out
+}
+
+/// Reads one effect from an answer: `{"name","mix","parts":[{"type","level",...}]}`, or a single part by itself.
+pub fn read_layer(v: std.json.Value) -> Option<Layer> {
+    let l = Layer { name: short(text_of(v, "name"), 24), mix: dial(v, "mix", 1.0) }
+    if v.get_view("on") is .Some(x) { if x.as_bool() is .Some(b) { l.on = b } }
+    if v.get_view("parts") is .Some(all) {
+        for i in 0..std.num.min(all.len(), 4) { if all.at_view(i) is .Some(one) { if read_part(one) is .Some(p) { l.parts.push(move p) } } }
+    } else if read_part(v) is .Some(p) { l.parts.push(move p) }
+    if l.parts.is_empty() { return .None }
+    if l.name.len() == 0 { l.name = EFFECTS[l.parts[0].kind.to_u64()].clone() }
+    .Some(move l)
+}
+
+fn read_part(v: std.json.Value) -> Option<Part> {
+    let .Some(k) = find(EFFECTS, text_of(v, "type")) else { return .None }
+    if k == 0 { return .None }
+    let out = part(k.to_u32(), [])
+    for i in 0..4u64 { let d = DIALS[k][i].lower(); if d.len() > 0 { out.p[i] = dial(v, d, out.p[i]) } }
+    .Some(move out)
+}
+
+/// A list of effects from an answer.
+pub fn read_layers(v: std.json.Value) -> Vec<Layer> {
+    let out: Vec<Layer> = []
+    for i in 0..std.num.min(v.len(), MAX_LAYERS) { if v.at_view(i) is .Some(one) { if read_layer(one) is .Some(l) { out.push(move l) } } }
+    out
+}
+
+/// A stack in words, in the form an answer takes.
+pub fn write_layers(all: Vec<Layer>) -> str {
+    let out = "["
+    for i in 0..all.len() {
+        let l = all[i]
+        out.push("${if i > 0 { "," } else { "" }}{\"name\":${std.json.encode(l.name)},\"mix\":${num(l.mix)}${if l.on { "" } else { ",\"on\":false" }},\"parts\":[")
+        for j in 0..l.parts.len() {
+            let k = l.parts[j].kind.to_u64()
+            out.push("${if j > 0 { "," } else { "" }}{\"type\":\"${EFFECTS[k]}\"")
+            for d in 0..4u64 { if DIALS[k][d].len() > 0 { out.push(",\"${DIALS[k][d].lower()}\":${num(l.parts[j].p[d])}") } }
+            out.push("}")
+        }
+        out.push("]}")
+    }
+    out.push("]")
+    out
+}
+
+/// Puts a layer on top of the stack. Returns false when the stack is full.
+pub fn stack_on(mut all: Vec<Layer>, move l: Layer) -> bool {
+    let n = l.parts.len()
+    for x in all { n += x.parts.len() }
+    if all.len() >= MAX_LAYERS || n > seahawk.dsp.STAGES { return false }
+    all.push(move l)
+    true
+}

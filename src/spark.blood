@@ -1,0 +1,242 @@
+/// What the agent could do next with the very song that is open, and the line that says how strong it should be where.
+namespace seahawk
+
+/// An idea for the song: what is said, why, what is asked for when it is clicked, and where.
+pub struct Spark { pub title: str, pub why: str, pub wish: str, pub from: u32, pub to: u32, pub tidy: bool = false }
+
+/// How strong each bar is, 0 to 1: how many parts play, how much and how loud.
+pub fn Song.power(s: Song) -> Vec<f32> {
+    let used = s.used().to_u64()
+    let n = s.tracks.len()
+    let out = Vec.filled<f32>(used, 0.0)
+    if used == 0 { return out }
+    let parts = Vec.filled<f32>(used * n, 0.0)
+    let heard: Vec<bool> = []
+    for i in 0..n { heard.push(s.audible(i)) }
+    for q in s.notes {
+        let t = q.ch.to_u64()
+        if !heard[t] { continue }
+        let bars: u32 = if q.key >= CLIP { std.num.max(s.clip_len(q.key) / BAR, 1u32) } else { 1u32 }
+        for b in q.bar..std.num.min(q.bar + bars, used.to_u32()) {
+            let i = b.to_u64() * n + t
+            // The first notes of a part count most; many more make it a little stronger still.
+            parts[i] = parts[i] + (1.0 - parts[i]) * q.vel * (0.35 + s.tracks[t].vol * 0.3)
+        }
+    }
+    let top: f32 = 0.001
+    for b in 0..used { for t in 0..n { out[b] += parts[b * n + t] }; top = std.num.max(top, out[b]) }
+    for b in 0..used { out[b] = std.f32.pow(out[b] / top, 0.8) }
+    out
+}
+
+fn mean(p: [f32], from: u32, to: u32) -> f32 {
+    let sum: f32 = 0.0
+    let n: f32 = 0.0
+    for b in from..to { if b.to_u64() < p.len { sum += p[b.to_u64()]; n += 1.0 } }
+    if n > 0.0 { sum / n } else { 0.0 }
+}
+
+/// Ideas that come from looking at the song: what is thin, missing, sudden or said twice. The most telling come first.
+pub fn Song.sparks(s: Song, p: [f32]) -> Vec<Spark> {
+    let out: Vec<Spark> = []
+    let used = s.used()
+    if used == 0u32 { return out }
+    // The sections, as first bar and the bar after the last.
+    let parts: Vec<(u32, u32, str)> = []
+    for q in s.sections { if q.bar < used { parts.push((q.bar, used, q.name.clone())) } }
+    parts.sort_by { (a: (u32, u32, str), b: (u32, u32, str)) -> Ordering => a.0.cmp(b.0) }
+    for i in 0..parts.len() { if i + 1 < parts.len() { parts[i].1 = parts[i + 1].0 } }
+    let last = used - 1u32
+    let cells = s.cells(s.tracks.len())
+    let n = s.tracks.len()
+    // A tune that trails the beat comes first, and is put right on the spot.
+    let late: Vec<str> = []
+    for c in 0..n { if s.tuned(c) && late_by(s.notes_of(c.to_u32())) > 0u32 { late.push(s.tracks[c].name.clone()) } }
+    if !late.is_empty() { out.push(Spark { title: if late.len() == 1 { "${late[0]} trails the beat" } else { "${late.len()} tunes trail the beat" }, why: "Click to line them up with the kick", wish: "", from: 0u32, to: last, tidy: true }) }
+    let gap = s.gaps(0u32, last)
+    if !gap.is_empty() {
+        let a = gap[0]
+        let b = a
+        for g in gap { if g == b + 1u32 { b = g } }
+        if a > 0u32 { out.push(Spark { title: if a == b { "Bar ${a + 1u32} is silent" } else { "Bars ${a + 1u32} to ${b + 1u32} are silent" }, why: "Lead from one part into the next", wish: "Bars ${a + 1u32} to ${b + 1u32} are empty. Fill them so the music travels naturally from what is before to what comes after.", from: a, to: b }) }
+    }
+    let has = Vec.filled<bool>(12, false)
+    for q in s.notes { has[std.num.min(s.tracks[q.ch.to_u64()].part, 11u32).to_u64()] = true }
+    if used <= 8u32 { out.push(Spark { title: "Only ${used} ${if used == 1u32 { "bar" } else { "bars" }} so far", why: "Grow them into a whole song", wish: "Turn these bars into a full song with an intro, a breakdown, a build, a drop and an outro, all made from the ideas that are here.", from: 0u32, to: MAX_BARS - 1u32 }) }
+    if !has[LEAD.to_u64()] && !has[ARP.to_u64()] { out.push(Spark { title: "There is no tune on top yet", why: "Try a lead people can hum", wish: "Add a lead melody that sticks after one listen, over the strongest bars.", from: 0u32, to: last }) }
+    if !has[BASS.to_u64()] { out.push(Spark { title: "Nothing holds the low end", why: "Try a bass that locks to the kick", wish: "Add a bass line that locks to the drums and follows the chords.", from: 0u32, to: last }) }
+    if !has[KICK.to_u64()] && !has[SNARE.to_u64()] { out.push(Spark { title: "It has no drums", why: "Give it a beat", wish: "Add drums that suit this music.", from: 0u32, to: last }) }
+    for i in 0..parts.len() {
+        let me = parts[i].clone()
+        let name = me.2.lower()
+        let mine = mean(p, me.0, me.1)
+        let before = if i > 0 { mean(p, parts[i - 1].0, parts[i - 1].1) } else { 0.0 }
+        let peak = name.contains("drop") || name.contains("chorus") || name.contains("peak")
+        if i == 0 && me.1 - me.0 >= 4u32 && mine < 0.3 && used > 16u32 { out.push(Spark { title: "The ${me.2.lower()} is thin", why: "Try a soft pad or a sound that sets the scene", wish: "The ${me.2} is thin. Add something soft underneath that sets the scene, such as a pad or a texture, without giving the rest away.", from: me.0, to: me.1 - 1u32 }) }
+        if peak && i > 0 {
+            let rises = false
+            for f in s.feels { if (f.rise > 0.2 || f.sweep != 0.0) && f.to + 1u32 == me.0 { rises = true } }
+            for q in s.notes { if s.tracks[q.ch.to_u64()].part == RISE && q.bar < me.0 && q.bar + 4u32 >= me.0 { rises = true } }
+            if !rises { out.push(Spark { title: "${me.2} comes without a warning", why: "Make people wait for bar ${me.0 + 1u32}", wish: "${me.2} at bar ${me.0 + 1u32} arrives without tension. Turn the bars right before it into a build that makes people wait for it.", from: std.num.max(me.0, 4u32) - 4u32, to: me.0 - 1u32 }) }
+            else if mine < before + 0.12 { out.push(Spark { title: "${me.2} is no bigger than what leads to it", why: "Make bar ${me.0 + 1u32} hit harder", wish: "${me.2} is hardly stronger than the bars before it. Make it hit: more weight, wider chords and an impact on its first beat.", from: me.0, to: me.1 - 1u32 }) }
+        }
+        // The same music twice.
+        for k in 0..i {
+            let a = parts[k].clone()
+            if a.1 - a.0 != me.1 - me.0 || me.1 - me.0 < 4u32 { continue }
+            let same = true
+            for b in 0..me.1 - me.0 { for t in 0..n { if cells[(a.0 + b).to_u64() * n + t] != cells[(me.0 + b).to_u64() * n + t] { same = false } } }
+            if same { out.push(Spark { title: "${me.2} repeats ${a.2}", why: "Give it one new thing", wish: "${me.2}, bars ${me.0 + 1u32} to ${me.1}, is the same as ${a.2}. Give it one thing that is new, such as a counter melody, a higher octave or a different drum pattern.", from: me.0, to: me.1 - 1u32 }); break }
+        }
+    }
+    if used > 16u32 && !p.is_empty() {
+        if mean(p, used - std.num.min(4u32, used), used) > 0.7 { out.push(Spark { title: "It stops at full power", why: "Let it land with an outro", wish: "The song stops at full power. Write an outro of eight bars after bar $used in which the parts leave one by one.", from: used, to: std.num.min(used + 7u32, MAX_BARS - 1u32) }) }
+        let lo: f32 = 1.0
+        for x in p { lo = std.num.min(lo, x) }
+        if lo > 0.55 { out.push(Spark { title: "It never lets go", why: "Take the drums away for a while in the middle", wish: "The song stays at one level throughout. Open up a breakdown in the middle: take the drums and bass away for eight bars and bring them back with force.", from: 0u32, to: last }) }
+    }
+    // Drums that never break.
+    if used >= 16u32 && (has[SNARE.to_u64()] || has[KICK.to_u64()]) {
+        let broke = false
+        for b in 3u32..used {
+            if b % 4u32 != 3u32 { continue }
+            for t in 0..n { if s.tracks[t].drums() && cells[b.to_u64() * n + t] != cells[(b - 1u32).to_u64() * n + t] { broke = true } }
+        }
+        if !broke { out.push(Spark { title: "The drums never break", why: "Add fills where one part becomes the next", wish: "Add short drum fills at the end of each part, each one different.", from: 0u32, to: last }) }
+    }
+    // There is always something to try.
+    out.push(Spark { title: "Swap a sound for a famous one", why: "Pick an instrument people know from a hit", wish: CHIPS[24].1.clone(), from: 0u32, to: last })
+    out.push(Spark { title: "Something small is missing", why: "Hear three things that could be it", wish: CHIPS[8].1.clone(), from: 0u32, to: last })
+    out.push(Spark { title: "Surprise me", why: "One bold turn nobody sees coming", wish: "Add one bold, surprising moment to this song that still fits it, somewhere it helps most.", from: 0u32, to: last })
+    out
+}
+
+/// The ideas on show: three at a time, further ones after a click.
+pub fn App.sparks_now(s: App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let n = s.sparks.len()
+    for i in 0..std.num.min(n, 3) { out.push((s.spark_at + i) % n) }
+    out
+}
+
+pub fn App.spark(mut s: App, i: u32) needs { Mac, std.sys.Fs } {
+    if i.to_u64() >= s.sparks.len() { return }
+    let q = s.sparks[i.to_u64()]
+    if q.tidy {
+        s.mark()
+        let names = s.song.line_up()
+        s.changed()
+        s.note("Lined up ${if names.len() == 1 { names[0].clone() } else { "${names.len()} tunes" }} with the kick. Undo takes it back.", false)
+        return
+    }
+    let whole = q.to >= MAX_BARS - 1u32
+    let c = Scope { from: q.from, to: q.to, all: whole, about: if whole { "The whole song" } else { "Bars ${q.from + 1u32} to ${q.to + 1u32}" }, shown: "${q.title}. ${q.why}.", offer: PICK_SONG }
+    let wish = q.wish.clone()
+    if s.ask_ai(move wish, move c) { s.spark_at = 0 }
+}
+
+/// The energy row over the song: how strong each bar is, and the line drawn over it.
+pub fn Scene.energy_row(mut o: Scene, s: App, f: Frame, y: f32, h: f32, cw: f32) {
+    let hot = inside(s, f.cells_x, y, f.cells_w, h) || (s.drag.on && s.drag.act == .Energy)
+    o.put(K_FLAT, f.cells_x, y, f.cells_w, h, 0x05080Au32, 0.55, [4.0, 0.0, 0.0, 0.0], 0u32)
+    let from = s.left.to_u64()
+    let to = (s.left + s.zoom).to_u64() + 1
+    for b in from..std.num.min(to, s.power.len()) {
+        let e = s.power[b]
+        let bh = std.num.max(e * (h - 3.0), 1.5)
+        o.span(f, K_FLAT, f.cells_x + (b.to_f32() - s.left) * cw + 0.6, y + h - 1.0 - bh, cw - 1.2, bh, blend(0x2F8FB8u32, if e > 0.6 { 0xF274B8u32 } else { 0xFFB454u32 }, unit(e * 1.1)), if s.song.energy.is_empty() { 0.85 } else { 0.4 }, [1.5, 0.0, 0.0, 0.0], 0u32)
+    }
+    // What was drawn: a bright line, a step for each bar.
+    for b in from..std.num.min(to, s.song.energy.len()) {
+        let x = f.cells_x + (b.to_f32() - s.left) * cw
+        let ey = y + 1.0 + (1.0 - s.song.energy[b]) * (h - 4.0)
+        o.span(f, K_FLAT, x, ey, cw + 0.5, 2.4, 0xFFFFFFu32, 1.0, [1.0, 0.0, 0.0, 0.0], 0u32)
+        if b > from { let was = y + 1.0 + (1.0 - s.song.energy[b - 1]) * (h - 4.0); if std.f32.abs(was - ey) > 2.4 { o.span(f, K_FLAT, x - 1.0, std.num.min(was, ey), 2.0, std.f32.abs(was - ey) + 2.4, 0xFFFFFFu32, 0.7, [1.0, 0.0, 0.0, 0.0], 0u32) } }
+    }
+    if hot && s.song.energy.is_empty() && !s.drag.on && f.cells_w > 420.0 { o.say("Draw here how strong the song should be", f.cells_x, y + h * 0.5 - 7.5, f.cells_w, 11.0, 3u8, INK, 1u8) }
+    o.hit(.Energy, f.cells_x, y, f.cells_w, h)
+}
+
+/// Draws the line under the pointer, and between it and where it was.
+pub fn App.energy_at(mut s: App, x: f32, y: f32) {
+    let f = s.frame()
+    let used = s.song.used().to_u64()
+    if used == 0 { return }
+    if s.song.energy.is_empty() { s.song.energy = s.power.clone() }
+    let bar = std.num.min(s.bar_at(x), MAX_BARS - 1u32)
+    let v = unit(1.0 - (y - f.en_y - 2.0) / (f.en_h - 4.0))
+    while s.song.energy.len() <= std.num.max(bar.to_u64(), used - 1) { let last = if s.song.energy.is_empty() { 0.5 } else { s.song.energy[s.song.energy.len() - 1] }; s.song.energy.push(last) }
+    let was = if s.drag.last < MAX_BARS { s.drag.last } else { bar }
+    let from = s.drag.from
+    if s.drag.last >= MAX_BARS { from = v }
+    let n = std.num.max(was, bar) - std.num.min(was, bar)
+    for i in 0..n + 1u32 {
+        let k = if n == 0u32 { 1.0 } else { i.to_f32() / n.to_f32() }
+        let b = if bar >= was { was + i } else { was - i }
+        s.song.energy[b.to_u64()] = from + (v - from) * k
+    }
+    s.drag.last = bar
+    s.drag.from = v
+    if s.unsaved_ns == 0 { s.unsaved_ns = std.perf.now_ns() }
+}
+
+/// The drawn line in words: stretches of bars and how strong each is.
+pub fn energy_words(e: [f32]) -> str {
+    let out = ""
+    let a: u64 = 0
+    while a < e.len {
+        // A stretch goes on for as long as it stays level or keeps moving the same way.
+        let b = a
+        while b + 1 < e.len && b - a < 15 {
+            let step = e[b + 1] - e[b]
+            let way = if b > a { e[b] - e[a] } else { step }
+            if std.f32.abs(step) > 0.22 || (step * way < 0.0 && std.f32.abs(step) > 0.03) { break }
+            b += 1
+        }
+        let x = std.f32.round(e[a] * 10.0).to_i32()
+        let z = std.f32.round(e[b] * 10.0).to_i32()
+        out.push("${if out.len() > 0 { "; " } else { "" }}${if a == b { "bar ${a + 1}" } else { "bars ${a + 1} to ${b + 1}" }} energy $x${if x != z { " going to $z" } else { "" }} of 10")
+        a = b + 1
+    }
+    out
+}
+
+/// Has the agent change the song so that it follows the drawn line.
+pub fn App.follow_line(mut s: App) needs { Mac, std.sys.Fs } {
+    if s.song.energy.is_empty() { s.note("Draw a line in the energy row first", false); return }
+    let words = energy_words(s.song.energy)
+    let now = energy_words(s.power)
+    if s.ask_ai("Rearrange the song so that its energy follows the line I drew: $words. As it is now it goes: $now. Keep the tunes, the chords, the tempo, the key, the sounds and every channel. Change how many parts play in each bar, how busy, how loud and how bright they are, and add or remove builds, breaks, fills and impacts where the line climbs, falls or jumps. Use feels for long climbs and falls. If the line goes on past the last bar, write those bars too. Name the sections to match.", Scope { shown: "Follow the energy line I drew", offer: PICK_NONE }) {
+        s.lock = "Shaping your song to the line you drew"
+        s.note("Rearranging the song", false)
+    }
+}
+
+/// The agent's ideas as cards, from `bottom` up. Returns how much room they take.
+pub fn Scene.spark_cards(mut o: Scene, s: App, x: f32, bottom: f32, w: f32, most: u64) -> f32 {
+    let all = s.sparks_now()
+    let n = std.num.min(all.len(), most)
+    if n == 0 { return 0.0 }
+    let ch: f32 = 50.0
+    let h = n.to_f32() * (ch + 6.0) + 26.0
+    let y = bottom - h
+    o.say("Ideas for this song", x + 4.0, y + 2.0, 200.0, 12.0, 3u8, 0x5CF2D6u32, 0u8)
+    if s.sparks.len() > 3 {
+        let hot = inside(s, x + w - 70.0, y - 2.0, 70.0, 22.0)
+        o.say("Others", x + w - 70.0, y + 2.0, 66.0, 12.0, 1u8, if hot { 0x5CF2D6u32 } else { 0xB4BDC2u32 }, 2u8)
+        o.hit(.Sparks, x + w - 70.0, y - 2.0, 70.0, 22.0)
+    }
+    for i in 0..n {
+        let q = s.sparks[all[i]]
+        let cy = y + 24.0 + i.to_f32() * (ch + 6.0)
+        let hot = inside(s, x, cy, w, ch)
+        let tint = TINTS[(all[i] * 3 + 1) % 12]
+        o.put(K_FLAT, x, cy, w, ch, if hot { tint } else { 0xFFFFFFu32 }, if hot { 0.24 } else { 0.09 }, [10.0, 0.0, 0.0, 0.0], 0u32)
+        o.put(K_FLAT, x + 9.0, cy + 10.0, 3.0, ch - 20.0, tint, 1.0, [1.5, 0.0, 0.0, 0.0], 0u32)
+        o.say(clip_to(q.title, 13.0, w - 50.0), x + 22.0, cy + 7.0, w - 44.0, 13.0, 3u8, INK, 0u8)
+        o.say(clip_to(q.why, 11.5, w - 50.0), x + 22.0, cy + 27.0, w - 44.0, 11.5, 0u8, 0xC0CACDu32, 0u8)
+        o.say("›", x + w - 28.0, cy + 13.0, 22.0, 17.0, 1u8, if hot { INK } else { 0x8E9BA1u32 }, 1u8)
+        o.hit(.Spark { i: all[i].to_u32() }, x, cy, w, ch)
+    }
+    h + 6.0
+}

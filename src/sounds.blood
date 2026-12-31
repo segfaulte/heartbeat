@@ -1,0 +1,280 @@
+/// Every sound a channel can wear. Any channel can play any of them.
+namespace seahawk
+
+/// What a channel does in the song, which the quick parts and the colours go by.
+pub const KICK: u32 = 0u32
+pub const SNARE: u32 = 1u32
+pub const HAT: u32 = 2u32
+pub const BASS: u32 = 3u32
+pub const COMP: u32 = 4u32
+pub const ARP: u32 = 5u32
+pub const LEAD: u32 = 6u32
+pub const RIDE: u32 = 7u32
+pub const RIFF: u32 = 8u32
+pub const PERC: u32 = 9u32
+pub const RISE: u32 = 10u32
+/// Recordings. No sound has this job, and quick parts leave it alone.
+pub const TAPE: u32 = 11u32
+
+pub struct Preset {
+    pub name: str, pub group: u32, pub kind: u32, pub part: u32, pub k: [f32; 8]
+    pub pedals: u32 = 0u32, pub fx: [f32; 10] = [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]
+    /// A record this kind of sound is known from. Every sound is made here; none is taken from a recording.
+    pub like: str = ""
+    pub vol: f32 = 0.7, pub rev: f32 = 0.2
+}
+
+/// The first family gathers every sound that is known from a record.
+pub const GROUPS: [str; 8] = ["Hits", "Leads", "Keys", "Bass", "Drums", "FX", "Guitar", "Live"]
+
+const SYNTH_KNOBS: [str; 8] = ["Shape", "Detune", "Cutoff", "Reso", "Sweep", "Attack", "Release", "Sub"]
+const DRUM_KNOBS: [str; 8] = ["Tune", "Decay", "Tone", "Snap", "Noise", "Drive", "", ""]
+const SNARE_KNOBS: [str; 8] = ["Tune", "Decay", "Tone", "Snap", "Noise", "Drive", "Gate", ""]
+const STACK_KNOBS: [str; 8] = ["Weight", "Spread", "Cutoff", "Reso", "Sweep", "Attack", "Release", "Bend"]
+const MONO_KNOBS: [str; 8] = ["Shape", "Glide", "Cutoff", "Reso", "Sweep", "Decay", "Drive", "Sub"]
+const GROWL_KNOBS: [str; 8] = ["Shape", "Vowel", "Cutoff", "Reso", "Wobble", "Rate", "Drive", "Sub"]
+const FM_KNOBS: [str; 8] = ["Ratio", "Depth", "Bite", "Feedback", "Attack", "Decay", "Tine", "Width"]
+const BOX_KNOBS: [str; 8] = ["Tune", "Decay", "Tone", "Dive", "Noise", "Drive", "", ""]
+const SWEEP_KNOBS: [str; 8] = ["Rise", "Tone", "Reso", "Pitch", "Flutter", "Width", "Release", "Drive"]
+const TAPE_KNOBS: [str; 8] = ["Tune", "Low cut", "High cut", "Grit", "Width", "Fade in", "Fade out", "Reverse"]
+const GUITAR_KNOBS: [str; 8] = ["Pick", "Sustain", "Tone", "Gain", "Chug", "Vibrato", "Ring", "Wide"]
+const BELL_KNOBS: [str; 8] = ["Metal", "Strike", "Bright", "Shimmer", "Tremolo", "Mallet", "Ring", "Body"]
+const WIND_KNOBS: [str; 8] = ["Reed", "Breath", "Tone", "Vowel", "Vibrato", "Attack", "Release", "Glide"]
+const FOLK_KNOBS: [str; 8] = ["Pick", "Sustain", "Tone", "Buzz", "Body", "Vibrato", "Ring", "Wide"]
+const CYMBAL_KNOBS: [str; 8] = ["Tune", "Ring", "Ping", "Wash", "Bright", "Drive", "Rivets", ""]
+const BRUSH_KNOBS: [str; 8] = ["Tone", "Tap", "Stir", "Body", "Wires", "Drive", "", ""]
+const SKIN_KNOBS: [str; 8] = ["Tune", "Ring", "Slap", "Snap", "Noise", "Drive", "Tone", ""]
+const BRASS_KNOBS: [str; 8] = ["Bright", "Breath", "Bite", "Vibrato", "Scoop", "Growl", "Mute", "Size"]
+const REED_KNOBS: [str; 8] = ["Bright", "Breath", "Bite", "Vibrato", "Scoop", "Growl", "Hollow", "Size"]
+const PIANO_KNOBS: [str; 8] = ["Hammer", "Sustain", "Bright", "Detune", "Knock", "Release", "Width", ""]
+const ORGAN_KNOBS: [str; 8] = ["Sub", "Body", "Reed", "Air", "Percuss", "Click", "Vibrato", "Release"]
+
+pub fn knob_name(kind: u32, i: u64) -> str {
+    match kind {
+        1u32 => SNARE_KNOBS[i]
+        4u32 => SYNTH_KNOBS[i]
+        17u32 => STACK_KNOBS[i]
+        18u32 => MONO_KNOBS[i]
+        19u32 => GROWL_KNOBS[i]
+        20u32 => FM_KNOBS[i]
+        21u32 => BOX_KNOBS[i]
+        22u32 => SWEEP_KNOBS[i]
+        23u32 => TAPE_KNOBS[i]
+        6u32 => GUITAR_KNOBS[i]
+        7u32 => BELL_KNOBS[i]
+        8u32 => WIND_KNOBS[i]
+        9u32 => FOLK_KNOBS[i]
+        10u32 => CYMBAL_KNOBS[i]
+        11u32 => BRUSH_KNOBS[i]
+        12u32 => SKIN_KNOBS[i]
+        13u32 => BRASS_KNOBS[i]
+        14u32 => REED_KNOBS[i]
+        15u32 => PIANO_KNOBS[i]
+        16u32 => ORGAN_KNOBS[i]
+        _ => DRUM_KNOBS[i]
+    }
+}
+
+pub fn find_sound(name: str) -> Option<Preset> {
+    let want = name.trim().lower()
+    if want.len() == 0 { return .None }
+    for p in sounds() { if p.name.lower() == want { return .Some(p.clone()) } }
+    .None
+}
+
+pub fn sounds() -> Vec<Preset> {
+    [
+        Preset { name: "Festival lead", group: 1u32, kind: 17u32, part: 6u32, k: [0.1, 0.62, 0.96, 0.14, 0.25, 0.0, 0.3, 0.0], like: "Levels, Avicii", vol: 0.8, rev: 0.3 }
+        Preset { name: "Trance lead", group: 1u32, kind: 17u32, part: 6u32, k: [0.0, 0.72, 0.94, 0.2, 0.3, 0.0, 0.34, 0.0], like: "Sandstorm, Darude", vol: 0.8, rev: 0.35 }
+        Preset { name: "Arena strings", group: 1u32, kind: 17u32, part: 6u32, k: [0.1, 0.8, 0.78, 0.08, 0.1, 0.12, 0.5, 0.0], like: "Adagio for Strings, Tiësto", rev: 0.45 }
+        Preset { name: "Night drive lead", group: 1u32, kind: 17u32, part: 6u32, k: [0.35, 0.3, 0.68, 0.18, 0.25, 0.02, 0.36, 0.04], like: "Blinding Lights, The Weeknd", pedals: 16u32, fx: [0.5, 0.5, 0.5, 0.5, 0.4, 0.5, 0.5, 0.5, 0.5, 0.5], rev: 0.32 }
+        Preset { name: "Sparkling pop lead", group: 1u32, kind: 20u32, part: 6u32, k: [0.3, 0.34, 0.5, 0.1, 0.0, 0.8, 0.25, 0.55], like: "Take On Me, a-ha", rev: 0.3 }
+        Preset { name: "Detective lead", group: 1u32, kind: 17u32, part: 6u32, k: [0.3, 0.36, 0.7, 0.25, 0.45, 0.0, 0.18, 0.0], like: "Axel F, Harold Faltermeyer", rev: 0.2 }
+        Preset { name: "Buzzsaw lead", group: 1u32, kind: 18u32, part: 6u32, k: [0.67, 0.3, 0.8, 0.35, 0.25, 1.0, 0.7, 0.35], like: "Satisfaction, Benny Benassi", pedals: 16u32, fx: [0.5, 0.5, 0.5, 0.5, 0.3, 0.5, 0.5, 0.5, 0.5, 0.5], vol: 0.5 }
+        Preset { name: "Dirty funk lead", group: 1u32, kind: 18u32, part: 6u32, k: [0.67, 0.42, 0.5, 0.72, 0.4, 0.9, 0.95, 0.1], like: "Da Funk, Daft Punk", vol: 0.55 }
+        Preset { name: "Hoover", group: 1u32, kind: 17u32, part: 6u32, k: [1.0, 0.85, 0.8, 0.25, 0.15, 0.02, 0.3, 0.85], like: "Dominator, Human Resource", pedals: 16u32, fx: [0.5, 0.5, 0.5, 0.5, 0.6, 0.5, 0.5, 0.5, 0.5, 0.5], rev: 0.25 }
+        Preset { name: "West coast whistle", group: 1u32, kind: 18u32, part: 6u32, k: [0.04, 0.72, 0.95, 0.0, 0.0, 1.0, 0.0, 0.0], like: "Nuthin' but a G Thang, Dr. Dre", vol: 0.5, rev: 0.25 }
+        Preset { name: "Chopped flute", group: 1u32, kind: 8u32, part: 6u32, k: [0.42, 0.3, 0.62, 0.42, 0.35, 0.02, 0.12, 0.62], like: "Lean On, Major Lazer & DJ Snake", pedals: 128u32, fx: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.3, 0.5, 0.5], rev: 0.35 }
+        Preset { name: "Tropical flute", group: 1u32, kind: 8u32, part: 6u32, k: [0.2, 0.42, 0.55, 0.0, 0.3, 0.05, 0.18, 0.1], like: "the tropical house hits of Kygo", rev: 0.4 }
+        Preset { name: "Spooky theremin", group: 1u32, kind: 8u32, part: 6u32, k: [0.1, 0.0, 0.7, 0.0, 0.65, 0.3, 0.3, 0.75], like: "Good Vibrations, The Beach Boys", rev: 0.3 }
+        Preset { name: "Silk lead", group: 1u32, kind: 4u32, part: 6u32, k: [0.5, 0.3, 0.6, 0.15, 0.25, 0.08, 0.3, 0.1] }
+        Preset { name: "Theremin", group: 1u32, kind: 8u32, part: 6u32, k: [0.1, 0.0, 0.7, 0.0, 0.65, 0.3, 0.3, 0.75] }
+        Preset { name: "Chip", group: 1u32, kind: 4u32, part: 5u32, k: [1.0, 0.0, 0.85, 0.05, 0.0, 0.0, 0.08, 0.0] }
+        Preset { name: "House organ", group: 2u32, kind: 20u32, part: 4u32, k: [0.3, 0.36, 0.3, 0.12, 0.0, 0.6, 0.35, 0.15], like: "Show Me Love, Robin S", pedals: 64u32, fx: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.35, 0.5, 0.5, 0.5] }
+        Preset { name: "Rave piano", group: 2u32, kind: 15u32, part: 4u32, k: [0.85, 0.45, 0.9, 0.22, 0.15, 0.03, 0.7, 0.0], like: "Ride on Time, Black Box", pedals: 64u32, fx: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.3, 0.5, 0.5, 0.5], rev: 0.25 }
+        Preset { name: "Dream piano", group: 2u32, kind: 15u32, part: 6u32, k: [0.4, 0.8, 0.62, 0.2, 0.1, 0.4, 0.8, 0.0], like: "Children, Robert Miles", rev: 0.6 }
+        Preset { name: "Midnight pluck", group: 2u32, kind: 17u32, part: 5u32, k: [0.12, 0.32, 0.5, 0.2, 0.62, 0.0, 0.24, 0.0], like: "Strobe, deadmau5", vol: 0.85, rev: 0.35 }
+        Preset { name: "Rave pizzicato", group: 2u32, kind: 17u32, part: 5u32, k: [0.1, 0.42, 0.48, 0.05, 0.7, 0.0, 0.14, 0.0], like: "Insomnia, Faithless", vol: 0.85, rev: 0.5 }
+        Preset { name: "Warehouse pluck", group: 2u32, kind: 20u32, part: 6u32, k: [0.14, 0.62, 0.12, 0.35, 0.0, 0.2, 0.1, 0.1], like: "Animals, Martin Garrix", pedals: 64u32, fx: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5], rev: 0.22 }
+        Preset { name: "Island pluck", group: 2u32, kind: 20u32, part: 5u32, k: [0.45, 0.42, 0.2, 0.0, 0.0, 0.28, 0.2, 0.3], like: "Shape of You, Ed Sheeran", vol: 0.85, rev: 0.2 }
+        Preset { name: "Horror arp", group: 2u32, kind: 17u32, part: 5u32, k: [0.3, 0.24, 0.52, 0.25, 0.35, 0.0, 0.2, 0.0], like: "the Stranger Things theme", pedals: 16u32, fx: [0.5, 0.5, 0.5, 0.5, 0.4, 0.5, 0.5, 0.5, 0.5, 0.5], vol: 0.8, rev: 0.3 }
+        Preset { name: "Future chords", group: 2u32, kind: 17u32, part: 4u32, k: [0.25, 0.85, 0.9, 0.08, 0.12, 0.02, 0.4, 0.0], like: "Never Be Like You, Flume", rev: 0.3 }
+        Preset { name: "Stadium synth brass", group: 2u32, kind: 17u32, part: 4u32, k: [0.25, 0.35, 0.72, 0.05, 0.22, 0.03, 0.3, 0.02], like: "Jump, Van Halen", rev: 0.3 }
+        Preset { name: "Fanfare brass", group: 2u32, kind: 17u32, part: 6u32, k: [0.4, 0.5, 0.62, 0.1, 0.42, 0.05, 0.35, 0.03], like: "The Final Countdown, Europe", rev: 0.4 }
+        Preset { name: "French disco stab", group: 2u32, kind: 17u32, part: 4u32, k: [0.2, 0.45, 0.55, 0.35, 0.3, 0.01, 0.2, 0.0], like: "One More Time, Daft Punk", pedals: 264u32, fx: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.2, 0.5] }
+        Preset { name: "Eighties ballad keys", group: 2u32, kind: 20u32, part: 4u32, k: [0.15, 0.3, 0.5, 0.05, 0.0, 0.72, 0.7, 0.6], like: "the Twin Peaks theme", pedals: 16u32, fx: [0.5, 0.5, 0.5, 0.5, 0.4, 0.5, 0.5, 0.5, 0.5, 0.5], rev: 0.35 }
+        Preset { name: "Ghost choir", group: 2u32, kind: 8u32, part: 4u32, k: [0.85, 0.14, 0.36, 0.45, 0.2, 0.35, 0.45, 0.0], like: "Blue Monday, New Order", pedals: 272u32, fx: [0.5, 0.5, 0.5, 0.5, 0.4, 0.5, 0.5, 0.5, 0.2, 0.5], rev: 0.45 }
+        Preset { name: "Trance gate", group: 2u32, kind: 17u32, part: 4u32, k: [0.1, 0.8, 0.7, 0.15, 0.1, 0.05, 0.45, 0.0], like: "classic trance breakdowns", pedals: 32u32, fx: [0.5, 0.5, 0.5, 0.5, 0.5, 0.7, 0.5, 0.5, 0.5, 0.5], rev: 0.4 }
+        Preset { name: "Orchestra hit", group: 2u32, kind: 17u32, part: 4u32, k: [0.8, 0.7, 0.75, 0.05, 0.35, 0.0, 0.22, 0.1], like: "Planet Rock, Afrika Bambaataa", pedals: 256u32, fx: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.45, 0.5], rev: 0.35 }
+        Preset { name: "Super saw", group: 2u32, kind: 4u32, part: 4u32, k: [0.67, 0.65, 0.75, 0.1, 0.2, 0.02, 0.35, 0.1] }
+        Preset { name: "House stab", group: 2u32, kind: 4u32, part: 4u32, k: [0.67, 0.35, 0.36, 0.3, 0.7, 0.0, 0.22, 0.1] }
+        Preset { name: "Pluck", group: 2u32, kind: 4u32, part: 5u32, k: [0.55, 0.2, 0.35, 0.3, 0.75, 0.0, 0.18, 0.0] }
+        Preset { name: "Bell drops", group: 2u32, kind: 4u32, part: 5u32, k: [0.12, 0.25, 0.75, 0.05, 0.2, 0.0, 0.4, 0.0] }
+        Preset { name: "Warm keys", group: 2u32, kind: 4u32, part: 4u32, k: [0.35, 0.3, 0.5, 0.1, 0.35, 0.05, 0.4, 0.15] }
+        Preset { name: "Wide pad", group: 2u32, kind: 4u32, part: 4u32, k: [0.67, 0.6, 0.42, 0.12, 0.12, 0.55, 0.65, 0.2], rev: 0.4 }
+        Preset { name: "Velvet pad", group: 2u32, kind: 4u32, part: 4u32, k: [0.4, 0.5, 0.36, 0.05, 0.1, 0.5, 0.6, 0.15], pedals: 128u32, fx: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.4, 0.5, 0.5], rev: 0.4 }
+        Preset { name: "Glass organ", group: 2u32, kind: 4u32, part: 4u32, k: [0.05, 0.15, 0.7, 0.05, 0.1, 0.02, 0.25, 0.45] }
+        Preset { name: "Dusty sampler", group: 2u32, kind: 7u32, part: 4u32, k: [0.0, 0.45, 0.3, 0.1, 0.3, 0.35, 0.5, 0.5], pedals: 384u32, fx: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.55, 0.35, 0.5] }
+        Preset { name: "Grand piano", group: 2u32, kind: 15u32, part: 4u32, k: [0.42, 0.55, 0.5, 0.18, 0.3, 0.06, 0.6, 0.0] }
+        Preset { name: "Bright grand", group: 2u32, kind: 15u32, part: 4u32, k: [0.72, 0.6, 0.78, 0.14, 0.2, 0.06, 0.75, 0.0], like: "Clocks, Coldplay" }
+        Preset { name: "Club upright", group: 2u32, kind: 15u32, part: 4u32, k: [0.55, 0.36, 0.62, 0.55, 0.55, 0.06, 0.4, 0.0] }
+        Preset { name: "Felt piano", group: 2u32, kind: 15u32, part: 4u32, k: [0.08, 0.4, 0.3, 0.25, 0.75, 0.2, 0.5, 0.0] }
+        Preset { name: "Suitcase keys", group: 2u32, kind: 7u32, part: 4u32, k: [0.0, 0.42, 0.34, 0.1, 0.55, 0.3, 0.62, 0.62], rev: 0.2 }
+        Preset { name: "Electric piano", group: 2u32, kind: 7u32, part: 4u32, k: [0.0, 0.5, 0.3, 0.12, 0.3, 0.25, 0.55, 0.6] }
+        Preset { name: "Barking reeds", group: 2u32, kind: 7u32, part: 4u32, k: [0.12, 0.56, 0.42, 0.05, 0.25, 0.35, 0.42, 0.5], pedals: 64u32 }
+        Preset { name: "Jazz organ", group: 2u32, kind: 16u32, part: 4u32, k: [0.85, 0.8, 0.12, 0.0, 0.65, 0.35, 0.12, 0.05], pedals: 512u32, fx: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.35] }
+        Preset { name: "Full organ", group: 2u32, kind: 16u32, part: 4u32, k: [0.8, 0.85, 0.65, 0.7, 0.25, 0.3, 0.15, 0.05], pedals: 576u32, fx: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.45, 0.5, 0.5, 0.8] }
+        Preset { name: "Ballad organ", group: 2u32, kind: 16u32, part: 4u32, k: [0.7, 0.5, 0.05, 0.18, 0.0, 0.05, 0.4, 0.25], like: "A Whiter Shade of Pale, Procol Harum", pedals: 512u32, fx: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.2], rev: 0.35 }
+        Preset { name: "Clavinet", group: 2u32, kind: 9u32, part: 4u32, k: [1.0, 0.35, 0.85, 0.06, 0.1, 0.0, 0.02, 0.1], like: "Superstition, Stevie Wonder", pedals: 1u32, fx: [0.45, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5] }
+        Preset { name: "Harpsichord", group: 2u32, kind: 9u32, part: 4u32, k: [1.0, 0.5, 0.95, 0.1, 0.35, 0.0, 0.08, 0.5] }
+        Preset { name: "Accordion", group: 2u32, kind: 8u32, part: 4u32, k: [0.95, 0.05, 0.6, 0.0, 0.2, 0.15, 0.12, 0.0], pedals: 16u32 }
+        Preset { name: "Acid 303", group: 3u32, kind: 18u32, part: 3u32, k: [0.67, 0.45, 0.3, 0.88, 0.62, 0.35, 0.55, 0.0], like: "Acid Tracks, Phuture" }
+        Preset { name: "Disco pulse bass", group: 3u32, kind: 18u32, part: 3u32, k: [0.67, 0.0, 0.52, 0.35, 0.5, 0.32, 0.35, 0.3], like: "I Feel Love, Donna Summer" }
+        Preset { name: "Growl bass", group: 3u32, kind: 19u32, part: 3u32, k: [0.72, 0.75, 0.72, 0.3, 0.8, 0.55, 0.85, 0.5], like: "Scary Monsters and Nice Sprites, Skrillex" }
+        Preset { name: "Wobble bass", group: 3u32, kind: 19u32, part: 3u32, k: [0.67, 0.12, 0.7, 0.45, 0.95, 0.62, 0.6, 0.6], like: "I Can't Stop, Flux Pavilion" }
+        Preset { name: "Sliding 808", group: 3u32, kind: 18u32, part: 3u32, k: [0.02, 0.5, 0.6, 0.0, 0.1, 0.62, 0.45, 0.0], like: "HUMBLE., Kendrick Lamar" }
+        Preset { name: "Future house bass", group: 3u32, kind: 20u32, part: 3u32, k: [0.3, 0.62, 0.3, 0.35, 0.0, 0.45, 0.12, 0.1], like: "Gecko, Oliver Heldens", pedals: 64u32, fx: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.4, 0.5, 0.5, 0.5] }
+        Preset { name: "Organ bass", group: 3u32, kind: 20u32, part: 3u32, k: [0.3, 0.42, 0.26, 0.1, 0.0, 0.55, 0.25, 0.05], like: "Show Me Love, Robin S", pedals: 64u32, fx: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.3, 0.5, 0.5, 0.5] }
+        Preset { name: "Eighties slap synth", group: 3u32, kind: 20u32, part: 3u32, k: [0.15, 0.78, 0.36, 0.45, 0.0, 0.55, 0.2, 0.15], like: "Danger Zone, Kenny Loggins", pedals: 16u32, fx: [0.5, 0.5, 0.5, 0.5, 0.3, 0.5, 0.5, 0.5, 0.5, 0.5] }
+        Preset { name: "Creeping synth bass", group: 3u32, kind: 17u32, part: 3u32, k: [0.6, 0.28, 0.38, 0.2, 0.35, 0.0, 0.14, 0.0], like: "Thriller, Michael Jackson" }
+        Preset { name: "Deep Detroit bass", group: 3u32, kind: 17u32, part: 3u32, k: [0.55, 0.62, 0.4, 0.1, 0.05, 0.02, 0.2, 0.0], like: "Just Want Another Chance, Reese", pedals: 8u32, fx: [0.5, 0.5, 0.5, 0.3, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5] }
+        Preset { name: "Log drum", group: 3u32, kind: 20u32, part: 3u32, k: [0.3, 0.55, 0.1, 0.15, 0.0, 0.34, 0.05, 0.0], like: "the amapiano hits, such as Water by Tyla", pedals: 64u32, fx: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.4, 0.5, 0.5, 0.5] }
+        Preset { name: "Night drive bass", group: 3u32, kind: 18u32, part: 3u32, k: [0.8, 0.05, 0.52, 0.25, 0.35, 0.5, 0.4, 0.4], like: "Nightcall, Kavinsky", pedals: 16u32, fx: [0.5, 0.5, 0.5, 0.5, 0.2, 0.5, 0.5, 0.5, 0.5, 0.5] }
+        Preset { name: "Round sub", group: 3u32, kind: 4u32, part: 3u32, k: [0.1, 0.1, 0.4, 0.1, 0.15, 0.0, 0.2, 0.8] }
+        Preset { name: "Reese", group: 3u32, kind: 4u32, part: 3u32, k: [0.67, 0.75, 0.42, 0.2, 0.1, 0.02, 0.25, 0.5] }
+        Preset { name: "Rubber", group: 3u32, kind: 4u32, part: 3u32, k: [1.0, 0.12, 0.28, 0.35, 0.55, 0.0, 0.12, 0.6] }
+        Preset { name: "Acid line", group: 3u32, kind: 4u32, part: 3u32, k: [0.67, 0.0, 0.32, 0.85, 0.7, 0.0, 0.15, 0.2] }
+        Preset { name: "Finger bass", group: 3u32, kind: 6u32, part: 3u32, k: [0.25, 0.5, 0.3, 0.12, 0.0, 0.1, 0.05, 0.0], like: "Another One Bites the Dust, Queen" }
+        Preset { name: "Slap bass", group: 3u32, kind: 6u32, part: 3u32, k: [1.0, 0.5, 0.85, 0.14, 0.25, 0.0, 0.03, 0.0], like: "Higher Ground, Red Hot Chili Peppers" }
+        Preset { name: "Fretless bass", group: 3u32, kind: 6u32, part: 3u32, k: [0.2, 0.7, 0.34, 0.1, 0.0, 0.55, 0.08, 0.0], pedals: 16u32, fx: [0.5, 0.5, 0.5, 0.5, 0.3, 0.5, 0.5, 0.5, 0.5, 0.5] }
+        Preset { name: "Upright bass", group: 3u32, kind: 9u32, part: 3u32, k: [0.15, 0.36, 0.36, 0.03, 0.8, 0.12, 0.07, 0.0] }
+        Preset { name: "Bowed bass", group: 3u32, kind: 8u32, part: 3u32, k: [0.89, 0.14, 0.34, 0.12, 0.42, 0.3, 0.2, 0.1], rev: 0.25 }
+        Preset { name: "Grind bass", group: 3u32, kind: 6u32, part: 3u32, k: [0.95, 0.6, 0.55, 0.62, 0.35, 0.0, 0.03, 0.0] }
+        Preset { name: "909 kick", group: 4u32, kind: 0u32, part: 0u32, k: [0.52, 0.3, 0.62, 0.45, 0.45, 0.3, 0.0, 0.0], like: "nearly every house record", vol: 0.88 }
+        Preset { name: "Festival kick", group: 4u32, kind: 0u32, part: 0u32, k: [0.55, 0.3, 0.85, 0.4, 0.55, 0.7, 0.0, 0.0], like: "Animals, Martin Garrix", vol: 0.78 }
+        Preset { name: "808 kick", group: 4u32, kind: 0u32, part: 0u32, k: [0.42, 0.85, 0.25, 0.2, 0.12, 0.1, 0.0, 0.0], like: "Planet Rock, Afrika Bambaataa", vol: 0.88 }
+        Preset { name: "909 clap", group: 4u32, kind: 3u32, part: 1u32, k: [0.5, 0.45, 0.55, 0.5, 0.5, 0.25, 0.0, 0.0], like: "nearly every house record", rev: 0.15 }
+        Preset { name: "808 clap", group: 4u32, kind: 3u32, part: 1u32, k: [0.42, 0.6, 0.42, 0.7, 0.5, 0.1, 0.0, 0.0], like: "Sexual Healing, Marvin Gaye", rev: 0.2 }
+        Preset { name: "Festival snare", group: 4u32, kind: 1u32, part: 1u32, k: [0.5, 0.6, 0.55, 0.6, 0.6, 0.3, 0.0, 0.0], like: "Animals, Martin Garrix", vol: 0.55, rev: 0.6 }
+        Preset { name: "Trap snare", group: 4u32, kind: 1u32, part: 1u32, k: [0.72, 0.24, 0.85, 0.85, 0.55, 0.2, 0.0, 0.0], like: "the trap hits of Metro Boomin", rev: 0.12 }
+        Preset { name: "Gated snare", group: 4u32, kind: 1u32, part: 1u32, k: [0.36, 0.55, 0.5, 0.6, 0.6, 0.3, 0.55, 0.0], like: "the big drums of eighties pop", vol: 0.55, rev: 0.3 }
+        Preset { name: "Breakbeat snare", group: 4u32, kind: 1u32, part: 1u32, k: [0.64, 0.2, 0.72, 0.75, 0.6, 0.3, 0.0, 0.0], like: "the Amen break, The Winstons", pedals: 256u32, fx: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.25, 0.5] }
+        Preset { name: "Stomp and clap", group: 4u32, kind: 3u32, part: 1u32, k: [0.3, 0.75, 0.35, 0.9, 0.5, 0.5, 0.0, 0.0], like: "We Will Rock You, Queen", rev: 0.5 }
+        Preset { name: "909 hats", group: 4u32, kind: 2u32, part: 2u32, k: [0.5, 0.16, 0.8, 0.0, 0.3, 0.55, 0.0, 0.0], like: "nearly every house record", vol: 1.0 }
+        Preset { name: "808 hats", group: 4u32, kind: 2u32, part: 2u32, k: [0.62, 0.08, 0.9, 0.0, 0.12, 0.55, 0.0, 0.0], like: "trap and early hip-hop", vol: 1.0 }
+        Preset { name: "808 cowbell", group: 4u32, kind: 21u32, part: 9u32, k: [0.5, 0.32, 1.0, 0.0, 0.0, 0.15, 0.0, 0.0], like: "I Wanna Dance with Somebody, Whitney Houston", vol: 0.6 }
+        Preset { name: "Disco laser tom", group: 4u32, kind: 21u32, part: 9u32, k: [0.18, 0.42, 0.05, 0.85, 0.0, 0.1, 0.0, 0.0], like: "Ring My Bell, Anita Ward", vol: 0.65, rev: 0.2 }
+        Preset { name: "Deep punch", group: 4u32, kind: 0u32, part: 0u32, k: [0.5, 0.28, 0.55, 0.35, 0.25, 0.15, 0.0, 0.0], vol: 0.85 }
+        Preset { name: "Dusty thud", group: 4u32, kind: 0u32, part: 0u32, k: [0.6, 0.12, 0.35, 0.6, 0.5, 0.35, 0.0, 0.0], vol: 0.85 }
+        Preset { name: "Tight snare", group: 4u32, kind: 1u32, part: 1u32, k: [0.5, 0.22, 0.6, 0.5, 0.5, 0.15, 0.0, 0.0] }
+        Preset { name: "Big clap", group: 4u32, kind: 3u32, part: 1u32, k: [0.5, 0.5, 0.45, 0.4, 0.5, 0.2, 0.0, 0.0] }
+        Preset { name: "Crisp hats", group: 4u32, kind: 2u32, part: 2u32, k: [0.55, 0.12, 0.75, 0.0, 0.55, 0.05, 0.0, 0.0], vol: 0.8 }
+        Preset { name: "Soft shaker", group: 4u32, kind: 2u32, part: 2u32, k: [0.4, 0.25, 0.35, 0.0, 0.95, 0.0, 0.0, 0.0], vol: 0.8 }
+        Preset { name: "Crash", group: 4u32, kind: 10u32, part: 7u32, k: [0.55, 0.6, 0.2, 0.9, 0.7, 0.05, 0.0, 0.0], vol: 0.55 }
+        Preset { name: "Rim click", group: 4u32, kind: 12u32, part: 1u32, k: [0.95, 0.02, 0.9, 0.9, 0.35, 0.1, 0.2, 0.0], vol: 0.6 }
+        Preset { name: "Toms", group: 4u32, kind: 12u32, part: 9u32, k: [0.5, 0.4, 0.55, 0.35, 0.3, 0.05, 0.3, 0.0] }
+        Preset { name: "Congas", group: 4u32, kind: 12u32, part: 9u32, k: [0.5, 0.16, 0.75, 0.5, 0.45, 0.05, 0.5, 0.0] }
+        Preset { name: "Ride", group: 4u32, kind: 10u32, part: 7u32, k: [0.5, 0.42, 0.6, 0.3, 0.55, 0.0, 0.0, 0.0], vol: 0.6 }
+        Preset { name: "Sizzle ride", group: 4u32, kind: 10u32, part: 7u32, k: [0.42, 0.55, 0.5, 0.4, 0.5, 0.0, 0.6, 0.0], vol: 0.6 }
+        Preset { name: "Dark ride", group: 4u32, kind: 10u32, part: 7u32, k: [0.32, 0.5, 0.42, 0.5, 0.25, 0.05, 0.0, 0.0], vol: 0.6 }
+        Preset { name: "Foot hat", group: 4u32, kind: 2u32, part: 2u32, k: [0.42, 0.09, 0.5, 0.0, 0.35, 0.05, 0.0, 0.0], vol: 0.8 }
+        Preset { name: "Jazz snare", group: 4u32, kind: 1u32, part: 1u32, k: [0.56, 0.2, 0.62, 0.35, 0.62, 0.06, 0.0, 0.0], vol: 0.6 }
+        Preset { name: "Brushes", group: 4u32, kind: 11u32, part: 1u32, k: [0.45, 0.5, 0.6, 0.35, 0.35, 0.0, 0.0, 0.0], vol: 0.75 }
+        Preset { name: "Jazz kick", group: 4u32, kind: 12u32, part: 0u32, k: [0.5, 0.2, 0.5, 0.15, 0.35, 0.12, 0.1, 0.0], vol: 0.72 }
+        Preset { name: "Timpani", group: 4u32, kind: 12u32, part: 9u32, k: [0.5, 0.95, 0.4, 0.12, 0.15, 0.0, 0.9, 0.0], rev: 0.35 }
+        Preset { name: "Riser", group: 5u32, kind: 22u32, part: 10u32, k: [1.0, 0.7, 0.45, 0.12, 0.0, 1.0, 0.1, 0.1], like: "the build before a drop", rev: 0.35 }
+        Preset { name: "Screaming riser", group: 5u32, kind: 22u32, part: 10u32, k: [1.0, 0.8, 0.7, 0.8, 0.35, 0.5, 0.05, 0.35], like: "big room build-ups", rev: 0.3 }
+        Preset { name: "Downlifter", group: 5u32, kind: 22u32, part: 10u32, k: [0.0, 0.7, 0.35, 0.1, 0.0, 1.0, 0.4, 0.0], like: "the fall after a drop", rev: 0.4 }
+        Preset { name: "Impact", group: 5u32, kind: 0u32, part: 10u32, k: [0.34, 1.0, 0.35, 0.05, 0.6, 0.75, 0.0, 0.0], like: "the hit that opens a drop", vol: 0.8, rev: 0.9 }
+        Preset { name: "White noise wash", group: 5u32, kind: 22u32, part: 10u32, k: [0.0, 1.0, 0.05, 0.0, 0.0, 1.0, 0.5, 0.0], like: "crash and wave of a new section", rev: 0.4 }
+        Preset { name: "Laser", group: 5u32, kind: 21u32, part: 10u32, k: [0.62, 0.4, 0.35, 1.0, 0.0, 0.3, 0.0, 0.0], like: "arcade and rave stabs", rev: 0.25 }
+        Preset { name: "Air horn", group: 5u32, kind: 17u32, part: 10u32, k: [0.5, 0.55, 0.82, 0.3, 0.0, 0.01, 0.12, 0.12], like: "dancehall sound systems", pedals: 4u32, fx: [0.5, 0.5, 0.3, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5], rev: 0.25 }
+        Preset { name: "Funk rhythm", group: 6u32, kind: 6u32, part: 4u32, k: [0.95, 0.3, 0.75, 0.1, 0.2, 0.0, 0.02, 0.0], like: "Get Lucky, Daft Punk", pedals: 1u32, fx: [0.4, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5] }
+        Preset { name: "Stadium riff", group: 6u32, kind: 6u32, part: 6u32, k: [0.6, 0.7, 0.42, 0.35, 0.0, 0.1, 0.05, 0.0], like: "Seven Nation Army, The White Stripes", pedals: 2u32, fx: [0.5, 0.95, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5] }
+        Preset { name: "Punk crunch", group: 6u32, kind: 6u32, part: 8u32, k: [0.7, 0.65, 0.62, 0.45, 0.4, 0.0, 0.05, 0.6], like: "Smells Like Teen Spirit, Nirvana" }
+        Preset { name: "Sixties fuzz", group: 6u32, kind: 6u32, part: 6u32, k: [0.8, 0.75, 0.6, 0.5, 0.0, 0.1, 0.04, 0.0], like: "(I Can't Get No) Satisfaction, The Rolling Stones", pedals: 4u32, fx: [0.5, 0.5, 0.6, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5] }
+        Preset { name: "Wah solo", group: 6u32, kind: 6u32, part: 6u32, k: [0.75, 0.95, 0.62, 0.68, 0.0, 0.65, 0.08, 0.1], like: "Voodoo Child, Jimi Hendrix", pedals: 1u32 }
+        Preset { name: "Echo guitar", group: 6u32, kind: 6u32, part: 5u32, k: [0.8, 0.6, 0.72, 0.12, 0.0, 0.0, 0.2, 0.4], like: "Where the Streets Have No Name, U2", pedals: 16u32, fx: [0.5, 0.5, 0.5, 0.5, 0.3, 0.5, 0.5, 0.5, 0.5, 0.5], rev: 0.3 }
+        Preset { name: "Twelve string", group: 6u32, kind: 9u32, part: 4u32, k: [0.85, 0.7, 0.8, 0.0, 0.5, 0.0, 0.5, 0.9], like: "Hotel California, Eagles" }
+        Preset { name: "Drop wall", group: 6u32, kind: 6u32, part: 8u32, k: [0.8, 0.75, 0.5, 0.82, 0.85, 0.0, 0.02, 0.9], like: "modern metalcore" }
+        Preset { name: "Clean chorus", group: 6u32, kind: 6u32, part: 4u32, k: [0.7, 0.7, 0.6, 0.06, 0.0, 0.1, 0.35, 0.4], pedals: 16u32 }
+        Preset { name: "Soaring lead", group: 6u32, kind: 6u32, part: 6u32, k: [0.6, 1.0, 0.6, 0.7, 0.0, 0.7, 0.12, 0.25] }
+        Preset { name: "Ambient swell", group: 6u32, kind: 6u32, part: 4u32, k: [0.35, 1.0, 0.45, 0.2, 0.0, 0.35, 0.7, 0.8], pedals: 24u32 }
+        Preset { name: "Hollow-body", group: 6u32, kind: 6u32, part: 4u32, k: [0.22, 0.55, 0.22, 0.07, 0.0, 0.12, 0.12, 0.0], rev: 0.16 }
+        Preset { name: "Archtop solo", group: 6u32, kind: 6u32, part: 6u32, k: [0.35, 0.7, 0.34, 0.14, 0.0, 0.3, 0.1, 0.0], pedals: 64u32, fx: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.25, 0.5, 0.5, 0.5] }
+        Preset { name: "Nylon guitar", group: 6u32, kind: 9u32, part: 4u32, k: [0.3, 0.5, 0.45, 0.0, 0.65, 0.1, 0.4, 0.0] }
+        Preset { name: "Gypsy guitar", group: 6u32, kind: 9u32, part: 6u32, k: [0.95, 0.32, 0.72, 0.05, 0.75, 0.35, 0.1, 0.0] }
+        Preset { name: "Banjo", group: 6u32, kind: 9u32, part: 6u32, k: [0.75, 0.3, 0.75, 0.03, 0.9, 0.0, 0.25, 0.0] }
+        Preset { name: "Smooth sax", group: 7u32, kind: 14u32, part: 6u32, k: [0.5, 0.42, 0.45, 0.7, 0.55, 0.0, 0.05, 0.4], like: "Careless Whisper, George Michael", rev: 0.4 }
+        Preset { name: "Tape flute", group: 7u32, kind: 8u32, part: 4u32, k: [0.2, 0.3, 0.45, 0.0, 0.15, 0.12, 0.2, 0.0], like: "Strawberry Fields Forever, The Beatles", pedals: 128u32, fx: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.6, 0.5, 0.5], rev: 0.25 }
+        Preset { name: "Tubular bells", group: 7u32, kind: 7u32, part: 6u32, k: [0.55, 0.6, 0.7, 0.7, 0.05, 0.3, 0.9, 0.3], like: "Tubular Bells, Mike Oldfield" }
+        Preset { name: "Sitar", group: 7u32, kind: 9u32, part: 6u32, k: [0.95, 0.85, 0.9, 0.85, 0.4, 0.6, 0.6, 0.25], like: "Paint It Black, The Rolling Stones" }
+        Preset { name: "Trumpet", group: 7u32, kind: 13u32, part: 6u32, k: [0.6, 0.22, 0.62, 0.5, 0.25, 0.0, 0.0, 0.25] }
+        Preset { name: "Harmon trumpet", group: 7u32, kind: 13u32, part: 6u32, k: [0.62, 0.3, 0.5, 0.42, 0.3, 0.0, 1.0, 0.25], rev: 0.34 }
+        Preset { name: "Cup trumpet", group: 7u32, kind: 13u32, part: 6u32, k: [0.55, 0.24, 0.5, 0.45, 0.22, 0.0, 0.5, 0.25] }
+        Preset { name: "Lead trumpet", group: 7u32, kind: 13u32, part: 6u32, k: [0.85, 0.16, 0.85, 0.6, 0.35, 0.12, 0.0, 0.22] }
+        Preset { name: "Plunger trumpet", group: 7u32, kind: 13u32, part: 6u32, k: [0.6, 0.24, 0.6, 0.5, 0.45, 0.75, 0.32, 0.26], pedals: 1u32, fx: [0.75, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5] }
+        Preset { name: "Flugelhorn", group: 7u32, kind: 13u32, part: 6u32, k: [0.36, 0.34, 0.36, 0.45, 0.28, 0.0, 0.0, 0.46], rev: 0.32 }
+        Preset { name: "Trombone", group: 7u32, kind: 13u32, part: 6u32, k: [0.55, 0.2, 0.52, 0.45, 0.42, 0.0, 0.0, 0.6] }
+        Preset { name: "Muted trombone", group: 7u32, kind: 13u32, part: 6u32, k: [0.55, 0.24, 0.5, 0.5, 0.5, 0.35, 0.5, 0.58] }
+        Preset { name: "French horn", group: 7u32, kind: 13u32, part: 6u32, k: [0.34, 0.2, 0.32, 0.22, 0.12, 0.0, 0.12, 0.62], rev: 0.4 }
+        Preset { name: "Tuba", group: 7u32, kind: 13u32, part: 3u32, k: [0.42, 0.2, 0.46, 0.15, 0.12, 0.0, 0.0, 0.92] }
+        Preset { name: "Soprano sax", group: 7u32, kind: 14u32, part: 6u32, k: [0.52, 0.3, 0.5, 0.55, 0.35, 0.0, 0.12, 0.22] }
+        Preset { name: "Alto sax", group: 7u32, kind: 14u32, part: 6u32, k: [0.55, 0.34, 0.55, 0.55, 0.42, 0.0, 0.05, 0.4] }
+        Preset { name: "Tenor sax", group: 7u32, kind: 14u32, part: 6u32, k: [0.52, 0.42, 0.5, 0.58, 0.5, 0.0, 0.05, 0.54] }
+        Preset { name: "Smoky tenor", group: 7u32, kind: 14u32, part: 6u32, k: [0.34, 0.95, 0.26, 0.62, 0.62, 0.0, 0.05, 0.58], rev: 0.34 }
+        Preset { name: "Growling tenor", group: 7u32, kind: 14u32, part: 6u32, k: [0.66, 0.45, 0.7, 0.6, 0.55, 0.8, 0.05, 0.54] }
+        Preset { name: "Baritone sax", group: 7u32, kind: 14u32, part: 6u32, k: [0.55, 0.36, 0.55, 0.45, 0.4, 0.0, 0.05, 0.76] }
+        Preset { name: "Clarinet", group: 7u32, kind: 14u32, part: 6u32, k: [0.42, 0.22, 0.42, 0.32, 0.25, 0.0, 0.92, 0.34] }
+        Preset { name: "Bass clarinet", group: 7u32, kind: 14u32, part: 6u32, k: [0.42, 0.26, 0.42, 0.25, 0.25, 0.0, 0.9, 0.7] }
+        Preset { name: "Oboe", group: 7u32, kind: 14u32, part: 6u32, k: [0.7, 0.12, 0.5, 0.45, 0.1, 0.0, 0.3, 0.3] }
+        Preset { name: "Bassoon", group: 7u32, kind: 14u32, part: 6u32, k: [0.5, 0.14, 0.48, 0.32, 0.12, 0.0, 0.35, 0.74] }
+        Preset { name: "Jazz flute", group: 7u32, kind: 14u32, part: 6u32, k: [0.1, 0.85, 0.5, 0.6, 0.3, 0.0, 0.0, 0.28], rev: 0.32 }
+        Preset { name: "Sampled horns", group: 7u32, kind: 13u32, part: 6u32, k: [0.6, 0.2, 0.7, 0.2, 0.2, 0.1, 0.0, 0.4], pedals: 384u32, fx: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.35, 0.4, 0.5] }
+        Preset { name: "String section", group: 7u32, kind: 8u32, part: 4u32, k: [0.89, 0.04, 0.5, 0.0, 0.45, 0.4, 0.45, 0.0], pedals: 16u32, rev: 0.35 }
+        Preset { name: "Violin", group: 7u32, kind: 8u32, part: 6u32, k: [0.89, 0.1, 0.58, 0.24, 0.62, 0.2, 0.2, 0.2], rev: 0.3 }
+        Preset { name: "Cello", group: 7u32, kind: 8u32, part: 6u32, k: [0.89, 0.1, 0.42, 0.18, 0.55, 0.25, 0.25, 0.15], rev: 0.3 }
+        Preset { name: "Harp", group: 7u32, kind: 9u32, part: 5u32, k: [0.35, 0.75, 0.6, 0.0, 0.45, 0.0, 0.9, 0.0], rev: 0.3 }
+        Preset { name: "Choir ah", group: 7u32, kind: 8u32, part: 4u32, k: [0.85, 0.12, 0.35, 0.5, 0.45, 0.45, 0.5, 0.0], pedals: 16u32, rev: 0.4 }
+        Preset { name: "Choir oo", group: 7u32, kind: 8u32, part: 4u32, k: [0.8, 0.1, 0.25, 0.08, 0.4, 0.5, 0.5, 0.0], pedals: 16u32, rev: 0.4 }
+        Preset { name: "Vibraphone", group: 7u32, kind: 7u32, part: 4u32, k: [0.4, 0.3, 0.3, 0.05, 0.7, 0.2, 0.7, 0.6], rev: 0.3 }
+        Preset { name: "Marimba", group: 7u32, kind: 7u32, part: 5u32, k: [0.4, 0.35, 0.06, 0.0, 0.0, 0.6, 0.28, 0.8] }
+        Preset { name: "Kalimba", group: 7u32, kind: 7u32, part: 5u32, k: [0.7, 0.32, 0.12, 0.25, 0.0, 0.5, 0.4, 0.5] }
+        Preset { name: "Celesta", group: 7u32, kind: 7u32, part: 4u32, k: [0.4, 0.22, 0.35, 0.35, 0.0, 0.3, 0.55, 0.15], rev: 0.35 }
+        Preset { name: "Glockenspiel", group: 7u32, kind: 7u32, part: 6u32, k: [0.4, 0.3, 0.45, 0.45, 0.0, 0.5, 0.6, 0.0] }
+        Preset { name: "Koto", group: 7u32, kind: 9u32, part: 6u32, k: [0.9, 0.55, 0.7, 0.12, 0.5, 0.45, 0.5, 0.0] }
+        Preset { name: "Duduk", group: 7u32, kind: 8u32, part: 6u32, k: [0.55, 0.22, 0.4, 0.3, 0.6, 0.25, 0.2, 0.3] }
+        Preset { name: "Steel drum", group: 7u32, kind: 7u32, part: 6u32, k: [0.13, 0.62, 0.35, 0.25, 0.25, 0.3, 0.45, 0.4] }
+    ]
+}
+
+/// The numbers of the sounds in a family.
+pub fn family(g: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let list = sounds()
+    for i in 0..list.len() { if (g == 0u32 && list[i].like.len() > 0) || list[i].group == g { out.push(i.to_u32()) } }
+    out
+}
+
+/// The names of every instrument, and what each is known from, for the AI's instructions.
+pub fn catalogue() -> str {
+    let out = ""
+    let list = sounds()
+    for g in 1..GROUPS.len {
+        out.push("${GROUPS[g]}: ")
+        let first = true
+        for p in list { if p.group.to_u64() == g { if !first { out.push("; ") }; out.push(p.name); if p.like.len() > 0 { out.push(" (as in ${p.like})") }; first = false } }
+        out.push(".\n")
+    }
+    out
+}

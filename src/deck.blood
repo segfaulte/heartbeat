@@ -1,0 +1,142 @@
+/// The top bar, the window that sets up the agent, and the screen that waits while a song is rewritten.
+namespace seahawk
+
+/// Room for the Mac's own window buttons, which sit over the top left corner.
+pub const LIGHTS: f32 = 84.0
+pub const LIGHTS_H: f32 = 30.0
+
+const SHORT_SCALES: [str; 8] = ["minor", "major", "Dorian", "Phrygian", "harmonic", "Mixolyd.", "Lydian", "melodic"]
+
+/// The state of a control in a word or two.
+fn globe_word(s: Song, which: u32) -> str {
+    match which {
+        G_TEMPO => "${std.f32.round(s.bpm).to_i32()}${if s.time == 2u32 { " half" } else if s.time == 1u32 { " double" } else { " BPM" }}"
+        G_GROOVE => if s.loose > 0.4 { if s.lay > 0.3 { "Drunk" } else { "Human" } } else if s.lay > 0.4 { "Laid back" } else if s.swing < 0.12 { "Straight" } else if s.swing < 0.4 { "Light" } else if s.swing < 0.58 { "Shuffle" } else { "Deep swing" }
+        G_DRUMS => s.drum_word()
+        G_COLOR => if s.looks.is_empty() { "Clean" } else { s.looks[0].name.clone() }
+        G_SPACE => if s.duck > 0.85 { "Heavy pump" } else if s.room < 0.35 { "Dry" } else if s.room < 0.6 { "Club" } else if s.room < 0.9 { "Big room" } else { "Cathedral" }
+        _ => "New style"
+    }
+}
+
+pub const SETUP_W: f32 = 760.0
+pub const SETUP_H: f32 = 470.0
+const TOOL_BINS: [str; 4] = ["codex", "claude", "opencode", ""]
+const TOOL_NOTES: [str; 4] = ["ChatGPT's agent", "Anthropic's agent", "Any model you set up there", "A command of your own"]
+pub const EFFORTS: [str; 3] = ["Quick", "Balanced", "Careful"]
+pub const EFFORT_WORDS: [str; 3] = ["low", "medium", "high"]
+
+pub fn App.setup_at(s: App) -> (f32, f32) { ((s.vw - SETUP_W) * 0.5, std.num.max((s.vh - SETUP_H) * 0.4, 20.0)) }
+
+/// Looks for the agents this Mac has.
+pub fn App.find_tools(mut s: App) needs { std.sys.Fs } {
+    for i in 0..3u64 {
+        s.found[i] = false
+        for d in s.paths { if d.len() > 0 && ((try std.sys.Fs.exists(std.path.join(d, TOOL_BINS[i]))).ok() ?? false) { s.found[i] = true } }
+    }
+    s.found[3] = s.own.trim().len() > 0
+}
+
+/// Asks the agent for one word, to see that it is there and signed in.
+pub fn App.test_tool(mut s: App) needs { Mac, std.sys.Fs } {
+    if s.test_job != 0u32 { return }
+    let input = std.path.join(s.dir, "test.txt")
+    let output = std.path.join(s.dir, "test-answer.txt")
+    let ok = try { std.sys.write_text(input, "Answer with the single word: ready\n")?; if s.tool == 2u32 { std.sys.write_text(std.path.join(s.dir, "opencode.json"), OPENCODE)? }; true } catch { std.sys.IoError { .. } => false }
+    let args = s.command(input)
+    if !ok || args.is_empty() { s.tested = "Type the command first."; s.test_ok = false; return }
+    s.test_job = Mac.job_start(argv(args), cstr(input), cstr(output), cstr(s.dir))
+    s.test_ns = std.perf.now_ns()
+    s.tested = ""
+}
+
+pub fn App.test_beat(mut s: App) needs { Mac, std.sys.Fs } {
+    if s.test_job == 0u32 { return }
+    let secs = since(std.perf.now_ns(), s.test_ns) / 1000000000
+    let st = Mac.job_poll(s.test_job)
+    if st <= 1u32 { if secs > 90 { Mac.job_stop(s.test_job) }; return }
+    s.test_job = 0u32
+    let text = (std.sys.Fs.read_text(std.path.join(s.dir, "test-answer.txt")) ?? "").trim()
+    s.test_ok = st == 2u32 && text.len() > 0
+    if s.test_ok { s.tested = "It works. It answered in ${std.num.max(secs, 1)} s."; return }
+    let why = s.complaint("test-answer.txt.err")
+    s.tested = if why.len() > 0 { "No answer. It said: $why" } else { "No answer. Check that it is installed and signed in." }
+}
+
+pub fn Scene.setup(mut o: Scene, s: App) {
+    let teal: u32 = 0x5CF2D6u32
+    let (x, y) = s.setup_at()
+    o.veil(0.0, 0.0, s.vw, s.vh)
+    o.window(x, y, SETUP_W, SETUP_H)
+    o.say("Set up your agent", x + 26.0, y + 18.0, 400.0, 28.0, 16u8, INK, 0u8)
+    o.say("The one you pick writes everything in Heartbeat: songs, sounds, effects and new styles.", x + 26.0, y + 54.0, SETUP_W - 60.0, 13.0, 0u8, 0xC9D3D6u32, 0u8)
+    o.button(s, .Setup, x + SETUP_W - 106.0, y + 20.0, 82.0, 30.0, "Done", true, teal)
+    let w = (SETUP_W - 52.0 - 30.0) / 4.0
+    for i in 0..4u32 {
+        let k = i.to_u64()
+        let bx = x + 26.0 + i.to_f32() * (w + 10.0)
+        let by = y + 88.0
+        let on = s.tool == i
+        let hot = inside(s, bx, by, w, 96.0)
+        o.put(K_FLAT, bx - 1.5, by - 1.5, w + 3.0, 99.0, if on { teal } else { 0x5A6C70u32 }, if on { 1.0 } else if hot { 0.8 } else { 0.35 }, [12.0, 0.0, 0.0, 0.0], 0u32)
+        o.put(K_FLAT, bx, by, w, 96.0, if on { 0x10292Au32 } else { 0x11171Au32 }, 1.0, [11.0, 0.0, 0.0, 0.0], 0u32)
+        o.say(TOOLS[k], bx + 14.0, by + 11.0, w - 20.0, 18.0, 16u8, if on { teal } else { INK }, 0u8)
+        o.say(TOOL_NOTES[k], bx + 14.0, by + 38.0, w - 16.0, 11.5, 0u8, 0xC0CACDu32, 0u8)
+        let ready = s.found[k]
+        o.put(K_FLAT, bx + 14.0, by + 71.0, 8.0, 8.0, if ready { 0x86D454u32 } else { 0x8C949Au32 }, 1.0, [4.0, 0.0, 0.0, 0.0], 0u32)
+        o.say(if i == 3u32 { if ready { "Command set" } else { "Type it below" } } else if ready { "On this Mac" } else { "Not found" }, bx + 28.0, by + 67.0, w - 34.0, 11.5, 1u8, if ready { INK } else { 0xB4BDC2u32 }, 0u8)
+        o.hit(.Tool { i }, bx, by, w, 96.0)
+    }
+    let ly = y + 206.0
+    // The same three choices for every agent.
+    o.say("Model", x + 26.0, ly, 200.0, 12.0, 1u8, teal, 0u8)
+    o.field(x + 26.0, ly + 20.0, 214.0, 34.0)
+    o.say("How long it thinks", x + 262.0, ly, 200.0, 12.0, 1u8, teal, 0u8)
+    for i in 0..3u32 { o.button(s, .Effort { i }, x + 262.0 + i.to_f32() * 78.0, ly + 20.0, 74.0, 34.0, EFFORTS[i.to_u64()], s.effort == i, AMBER) }
+    o.say("Extra options", x + 514.0, ly, 200.0, 12.0, 1u8, teal, 0u8)
+    o.field(x + 514.0, ly + 20.0, SETUP_W - 540.0, 34.0)
+    // What really runs, so nothing is hidden. One's own command is typed in the same place.
+    o.say("The command it runs", x + 26.0, ly + 74.0, 300.0, 12.0, 1u8, teal, 0u8)
+    let line = ""
+    for a in s.command("request.txt") { line.push(if a.len() == 0 { " \"\"" } else { " $a" }) }
+    line = line.trim()
+    if s.tool == 3u32 {
+        o.field(x + 26.0, ly + 94.0, SETUP_W - 52.0, 34.0)
+        let note = if line.len() > 0 && line != s.own.trim() { "Runs as: $line" } else { "It gets each request as its input, or as a file where you write {file}, and prints its answer." }
+        let lines = wrap(note, 11.5, SETUP_W - 90.0)
+        for i in 0..std.num.min(lines.len(), 2) { o.say(if i == 1 && lines.len() > 2 { "${clip_to(lines[1], 11.5, SETUP_W - 110.0)} ..." } else { lines[i].clone() }, x + 28.0, ly + 137.0 + i.to_f32() * 17.0, SETUP_W - 60.0, 11.5, 0u8, 0xD5DCDCu32, 0u8) }
+    } else {
+        o.put(K_FLAT, x + 26.0, ly + 94.0, SETUP_W - 52.0, 82.0, 0x070B0Du32, 0.8, [8.0, 0.0, 0.0, 0.0], 0u32)
+        let lines = wrap(line, 11.5, SETUP_W - 90.0)
+        for i in 0..std.num.min(lines.len(), 4) { o.say(if i == 3 && lines.len() > 4 { "${clip_to(lines[3], 11.5, SETUP_W - 110.0)} ..." } else { lines[i].clone() }, x + 38.0, ly + 101.0 + i.to_f32() * 17.0, SETUP_W - 70.0, 11.5, 0u8, 0xD5DCDCu32, 0u8) }
+    }
+    let ty = ly + 196.0
+    let busy = s.test_job != 0u32
+    o.button(s, .TestTool, x + 26.0, ty, 110.0, 32.0, if busy { "Asking, ${since(std.perf.now_ns(), s.test_ns) / 1000000000} s" } else { "Test it" }, false, teal)
+    let note = if s.tested.len() > 0 { s.tested.clone() } else { "This choice stays on this Mac and never goes into a song." }
+    let words = wrap(note, 12.0, SETUP_W - 200.0)
+    for i in 0..std.num.min(words.len(), 2) { o.say(words[i], x + 150.0, ty + (if words.len() > 1 { 1.0 } else { 9.0 }) + i.to_f32() * 16.0, SETUP_W - 180.0, 12.0, 0u8, if s.tested.len() == 0 { 0xB4BDC2u32 } else if s.test_ok { 0x86D454u32 } else { 0xFF9C80u32 }, 0u8) }
+}
+
+/// Everything waits while the agent writes a new arrangement. The old song can still be heard.
+pub fn Scene.locked(mut o: Scene, s: App) {
+    let secs = since(std.perf.now_ns(), s.ai_ns) / 1000000000
+    o.veil(0.0, 0.0, s.vw, s.vh)
+    let w: f32 = 620.0
+    let h: f32 = 300.0
+    let x = (s.vw - w) * 0.5
+    let y = (s.vh - h) * 0.42
+    o.wipe(x, y, w, h)
+    o.under_i = o.insts.len()
+    o.under_l = o.labels.len()
+    o.put(K_AURA, x, y, w, h, 0x35C4AFu32, 1.0, [s.level, 1.0, 0.4, 0.0], 0u32)
+    o.hit(.Card, x, y, w, h)
+    let lines = wrap(s.lock, 28.0, w - 80.0)
+    let n = std.num.min(lines.len(), 3)
+    for i in 0..n { o.say(lines[i], x + 30.0, y + 44.0 + i.to_f32() * 36.0, w - 60.0, 28.0, 16u8, INK, 1u8) }
+    o.say(if s.lock.starts_with("Turning") { "New drums, bass and instruments are being written around your tune." } else { "Your tune, your sounds and your recordings stay." }, x + 30.0, y + 62.0 + n.to_f32() * 36.0, w - 60.0, 14.5, 0u8, 0xE5ECECu32, 1u8)
+    o.say("Undo brings the old one back.", x + 30.0, y + 84.0 + n.to_f32() * 36.0, w - 60.0, 14.5, 0u8, 0xE5ECECu32, 1u8)
+    o.say("The agent is writing, $secs s", x + 30.0, y + h - 96.0, w - 60.0, 12.5, 1u8, 0x5CF2D6u32, 1u8)
+    o.button(s, .Play, x + w * 0.5 - 156.0, y + h - 62.0, 150.0, 34.0, if s.playing { "Pause" } else { "Listen" }, false, INK)
+    o.button(s, .Stop, x + w * 0.5 + 6.0, y + h - 62.0, 150.0, 34.0, "Stop", false, 0xFF6A48u32)
+}

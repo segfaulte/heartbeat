@@ -1,0 +1,564 @@
+/// What the app tells the AI tool, and how it reads the answer. An answer is a list of steps.
+/// They run on a copy of the song, and only what lies inside the asked-for scope is kept.
+namespace seahawk
+
+/// Where a request applies. `from` and `to` are bars, `t0` and `t1` channels, all included.
+pub struct Scope {
+    pub from: u32 = 0u32
+    pub to: u32 = 511u32
+    pub t0: u32 = 0u32
+    pub t1: u32 = ALL
+    /// Tempo, key, mix and section names may change too.
+    pub all: bool = true
+    /// The place is where to look, not a border: the change may reach past it.
+    pub loose: bool = false
+    /// Stays strict whatever the prompt is set to, and what the conversation shows for it.
+    pub firm: bool = false
+    pub shown: str = ""
+    /// The place in words, such as "Chords, bars 5 to 8".
+    pub about: str = "The whole song"
+    /// What the answer offers to choose from, as in `Takes`, or 99 when the AI decides if there is a choice.
+    pub offer: u32 = 99u32
+    /// The place in the stack that a new effect takes over, or 99 for on top.
+    pub swap: u32 = 99u32
+}
+
+pub fn Scope.has(c: Scope, n: Note) -> bool { n.bar >= c.from && n.bar <= c.to && n.ch >= c.t0 && n.ch <= c.t1 }
+
+/// One message in the conversation.
+@derive(std.Json)
+pub struct Turn { pub me: bool, pub text: str, pub about: str = "" }
+
+const RULES: str = """
+You are the co-producer inside Heartbeat, a music workstation for electronic dance music, from house and trance to dubstep, drum and bass, trap and metalcore. The producer talks to you and steers; you change the song a step at a time. Reply with one JSON object and nothing else: no prose, no code fences. Do not use tools or read files.
+
+{"say":"one or two short, friendly sentences on what you did, and maybe one idea for what to try next","do":[steps]}
+
+A bar has 16 steps, numbered 0 to 15, four to a beat. Bars are numbered from 1, up to 512. In a bar of 3/4 only steps 0 to 11 sound.
+The song has channels, numbered from 0 in the list below. Each has one instrument, its own effects and its own notes. There can be up to 128, and several may play the same instrument.
+A note is [channel, step, length, key, velocity]. Trumpets and saxes may also end a note with "fall", "scoop", "doit", "shake" or "growl". Step and length are in steps and may be fractions such as 7.5. Key is a MIDI number (60 is middle C). Velocity is 0 to 1.
+Write notes on the grid: the feel swings them. Do not write swing or late playing into the steps yourself, and leave "lay" and "loose" at 0 unless the producer asks for a loose or lazy feel. Every tune has to lock to the kick: its phrases start on step 0 of a bar and its strongest notes meet the beats at steps 0, 4, 8 and 12, with syncopation in between. A tune whose bars all begin at step 1, 2 or 3 sounds late.
+Drum channels use key 60. On a hat channel key 60 is closed, 66 open and 74 a crash; on a ride channel 72 is the bell and 76 a crash. Toms, congas, cowbells and laser toms are tuned by key, 40 to 75. An 808 that slides is a bass, not a kick: play it at key 24 to 45.
+Ranges: basses 26 to 50, chords 48 to 76, plucks and leads 57 to 90, low guitar riffs 28 to 50. A chord is several notes on the same step. A riser, downlifter or wash travels over the length of its note, so hold it for the whole build: length 16 is one bar, 64 four bars.
+
+Steps run in order. "bars" is always [first, last]. Leave out any field you do not need. The key and scale are set together with the hook. Once the song has notes they are fixed: "key" and "scale" do nothing then, so write everything in the key that is there and never offer another one.
+{"tempo":126,"key":"A","scale":"Minor","swing":0,"pump":0.6,"echo":0.35,"room":0.6} sets the song. "lay" (how far the parts sit behind the drums) and "loose" (how human the timing is), both 0 to 1, belong here too. Scales: Minor, Major, Dorian, Phrygian, Harmonic, Mixolydian, Lydian, Melodic. Swing is 0 straight, 0.67 triplets, and applies to sixteenths where no feel is set. Pump is how far the kick ducks everything else: 0.4 to 0.8 for house, trance and big room, 0.1 to 0.3 for trap and drum and bass.
+{"chords":"Am | F | C | G","bars":[1,8]} writes the chords: bars split by |, up to four chords in a bar, % repeats the last one, and the row repeats until the bars are full. The stock parts below follow these chords, so write them first. Symbols: plain letters for major, m for minor, sus2 sus4 add9 maj7 maj9 m7 m9 m11 6 7 9 dim m7b5 aug, with a slash for a bass note.
+{"feel":"Build","bars":[9,16]} sets how a group of bars is played without changing its notes. Feels: Straight, Shuffle, Garage, Laid back, Build (grows louder while the lows thin out), Open up (a filter opens over the whole mix), Fade away, Half time, Double time, Slowed, Sped up, or None for as written. Add any of these to shape it: "swing" 0 to 1, "sixteenths":true to swing sixteenths, "lay" 0 to 1 (how far the parts sit behind the drums), "loose" 0 to 1, "speed" 0.4 to 2.5 (1 is the song's tempo), "rise" -1 to 1 (how the strength grows from the first bar to the last), "sweep" -1 to 1 (the filter over the whole mix: above 0 it starts closed and opens up by the end, below 0 the lows thin out towards the end), "beats" 2 to 5 in a bar, "name". A feel without swing, lay or loose of its own follows the song's; only Straight stays straight. A bar has one feel at a time. When the producer wants an area to feel different or to lift, this is the main tool, with notes that support it.
+{"add":"Festival lead","name":"Lead 2","volume":0.6} adds a channel, which gets the next free number (the first one added gets the number after the last in the list). It takes every field that "sound" takes.
+{"duplicate":0,"name":"Lead echo","notes":true} copies a channel with its sound and effects to the next free number, with its notes unless "notes" is false. Then change the copy with "sound", or move it by a third with "harmony".
+{"remove":[7]} takes channels out. Numbers stay as they are until your whole answer has run.
+{"sound":4,"instrument":"Rave piano","knobs":[8 numbers],"effects":[effect, ...],"name":"Piano","volume":0.6,"pan":0,"reverb":0.3,"echo":0.1,"mute":false} changes a channel. "instrument" loads one from the list below with its own knobs and effects; "knobs" then fine-tunes it, and is best left out if the instrument already fits. "effects" replaces the channel's whole stack, in the order the sound passes through them; [] empties it.
+{"stack":4,"effect":effect} puts one more effect on top of a channel's stack and leaves the rest as it is. {"mix_effects":[effect, ...]} sets the effects on the whole mix, best kept subtle.
+An effect is one layer with a name, made of one to four parts that work together: {"name":"Dub echo","mix":0.8,"parts":[{"type":"Echo","level":0.5,"time":0.75,"repeats":0.65,"dirt":0.5},{"type":"Band","cutoff":0.6,"reso":0.1,"move":0.3,"rate":0.3}]}. "mix" goes from dry (0) to only the effect (1). A stack holds up to 8 effects and 12 parts. Every dial is 0 to 1, and a dial you leave out stays in its usual place. Part types and their dials:
+Low-pass, High-pass, Band: cutoff (40 Hz to 19 kHz, 0.5 is about 870 Hz), reso, move (sweeps by itself), rate. Echo: level, time (0 a sixteenth, 0.2 a triplet, 0.4 an eighth, 0.6 a triplet quarter, 0.75 a dotted eighth, 1 a quarter), repeats, dirt. Space (reverb): level, size, bright, gate. Pump (ducks in time): depth, rate, swell. Chop (gate or tremolo): depth, rate. Stutter (repeats the end of each bar): length, slice. Tube (warm drive): drive, tone. Fuzz: gain, tone. Crush (old sampler): rough, bits. Tape: age, wobble. Squash (compressor): amount, speed. Tone: lows, mids, highs (0.5 is flat). Wide: width, depth. Chorus: width, speed. Phaser: depth, speed. Flanger: depth, speed, edge. Rotary: speed. Wah: depth, rate. Vowel (makes it talk): vowel (0 a, 0.25 e, 0.5 i, 0.75 o, 1 u), move, rate, sharp. Ring (metallic): pitch, amount. Octave (adds one below): level. Shift: pitch (0 an octave down, 0.5 none, 1 an octave up), level. Every "rate" runs in time with the song: 0 is 8 bars, 0.17 four, 0.34 two, 0.5 one bar, 0.6 half a bar, 0.75 a quarter note, 1 an eighth.
+{"notes":[[3,0,3,33,0.9],[3,4,2,45,0.8]],"in":[1,5]} writes these notes in each listed bar, replacing what the channels used there had before.
+{"copy":[1,4],"to":[5,9],"tracks":[0,1,2]} copies bars to each listed start bar.
+{"clear":[0,2],"bars":[5,8]} removes the notes of those channels.
+{"move":[6],"by":12,"bars":[1,8]} transposes channels by semitones.
+{"beat":"House","bars":[1,8]} writes stock drums on the first hat, clap or snare, and kick channels, adding any that are missing. Styles: House, Techno, Big room, Afro, Garage, Breaks, Dubstep, DnB, Trap, Boom bap, Metalcore, Breakdown.
+{"comp":"Stabs","on":4,"bars":[1,8]} plays the chords on a channel. Rhythms: Held, Stabs, Off-beat, Pulse, Lift.
+{"bass":"Rolling","on":3,"bars":[1,8]} plays a bass line under the chords. Styles: Root, Off-beat, Octaves, Rolling, Sub, Acid.
+{"arp":"Up","on":5,"bars":[1,8]} runs sixteenths through the chords. Styles: Up, Down, Bounce, Scatter, Threes.
+{"line":"Hook","on":6,"bars":[1,8]} writes a stock melody over the chords. Styles: Hook, Busy, Answer, Drop. Use it only as filler; a hook you write yourself is better.
+{"riff":"Chug","on":7,"bars":[1,8]} writes a low guitar riff. Styles: Chug, Gallop, Break, Tremolo, Ring. Break matches the kick of the Breakdown beat.
+{"moment":"Build-up","bars":[9,12]} adds what a track turns on: Build-up (snare roll and riser that end in a beat of silence, for the bars before a drop), Drop hit (impact and wash on the first bar), Fill (drum fill at the end of the last bar), Fall (downlifter from the first bar).
+{"harmony":6,"on":7,"bars":[1,8]} doubles channel 6 on channel 7, a chord note lower.
+{"sections":[{"bar":1,"name":"Intro"}]} names the parts of the song.
+
+Knobs are 0 to 1. Supersaws and brass (Festival lead, Trance lead, Hoover, Midnight pluck and so on): weight (a pulse an octave below), spread, cutoff, reso, sweep, attack, release, bend. Gliding basses and leads (Acid 303, Sliding 808, Buzzsaw lead): shape (0 sine, 0.33 triangle, 0.67 saw, 1 square), glide, cutoff, reso, sweep, decay, drive, sub. Growl and wobble basses: shape, vowel, cutoff, reso, wobble, rate (in time: 0 half a bar or slower, 0.5 an eighth, 1 fast triplets), drive, sub. FM keys and basses (House organ, Warehouse pluck, Log drum, Future house bass): ratio, depth, bite, feedback, attack, decay, tine, width. Kick, snare, clap and hats: tune, decay, tone, snap, noise, drive, and gate for snares. Cowbell and laser toms: tune, decay, tone, dive, noise, drive. Risers: rise (1 up, 0 down), tone, reso, pitch, flutter, width, release, drive. Older synths: shape, detune, cutoff, resonance, sweep, attack, release, sub. Piano: hammer, sustain, bright, detune, knock, release, width. Organ: sub, body, reed, air, percussion, click, vibrato, release. Electric guitars and basses: pick, sustain, tone, gain, chug, vibrato, ring, wide. Plucked strings: pick, sustain, tone, buzz, body, vibrato, ring, wide. Bells: metal, strike, bright, shimmer, tremolo, mallet, ring, body. Bowed and sung: reed, breath, tone, vowel, vibrato, attack, release, glide. Trumpets and saxes: bright, breath, bite, vibrato, scoop, growl, mute or hollow, size.
+
+Many instruments below are named after the kind of sound they are and list a record that sound is known from. When the producer names a song, an artist or a style, pick the instruments that match it, and say in "say" which record a sound reminds of. Borrow the sound, never the tune: write your own melodies, riffs and progressions, not ones from existing songs.
+
+Write music that works on a dance floor. Tempos: house 120 to 128, big room and trance 128 to 138, techno 128 to 145, garage 130 to 134, dubstep 140 to 150, trap 130 to 150 with half-time drums, drum and bass 172 to 176. Kick and bass share the low end: let the bass sound between the kicks or make it duck, and keep only one instrument below key 48 at a time. A hook is short, rhythmic and repeated, with a small change every fourth or eighth bar; leave holes in it. Move by phrases of 4, 8 and 16 bars and let every phrase add or remove something. Contrast makes the drop: thin the build out, take the kick and the bass away before it, leave a beat of silence, and then bring in kick, bass, lead and an impact together. A good form is intro, breakdown, build, drop, breakdown, build, bigger drop, outro. In a drop the lead and the clap must cut through: lead and hook at volume 0.75 to 0.95, kick about 0.75, bass 0.5 to 0.65, chords and plucks 0.45 to 0.6, and the build's snare roll and risers a little quieter than the drop. Layer a lead with a copy an octave away or with other effects for size, and pan supporting parts apart.
+Use stock steps and copies to save time, then write the parts that give it character as notes. Do what was asked and no more; keep what already works.
+
+Hooks and leads. A song starts from a hook the producer loves, so when a new song starts, and whenever they ask for a hook, a riff, a lead, a melody or a piano part to choose from, offer four hooks and four leads to pick by ear:
+{"say":"one or two short sentences on the direction, and which records the sounds remind of","set":[{"tempo":124,"key":"A","scale":"Minor","pump":0.5},{"chords":"Am | F | C | G","bars":[1,4]}],"hooks":[{"name":"two or three words","why":"one short sentence","instrument":"Rave piano","volume":0.7,"notes":[[1,0,3,57,0.9],[1,3,1,60,0.8]]}],"leads":[{"name":"...","why":"...","instrument":"Festival lead","volume":0.75,"notes":[]}]}
+Here a note is [bar, step, length, key, velocity], with bars counted from 1: write 4 bars, each idea complete. "set" holds the tempo, key, mix and chords that all of them share; leave it out when the song already has music, and say with "at" which bar the ideas start on there, such as "at":17 for a drop that starts at bar 17. A hook is the part that repeats: a piano or keys riff, a pluck, a stab or a synth line, often with chord notes under it, that people remember after one listen. A lead is the tune on top of it, one note at a time. Any hook must work together with any lead, since the producer picks one of each: same chords, and leads that leave room for the hook, by register (hooks around 48 to 76, leads around 67 to 88) and by rhythm. Make the hooks really different from each other in rhythm, shape and instrument, and the leads too. Give each a rhythm with a character of its own: a clear motif of a few notes, repeated and answered, with syncopation and rests, a high point, and an ending that leads back to the start. Its first note is on step 0 of bar 1, and most bars have a note on step 0; never a run of even notes or plain broken chords.
+When they name a song, work out what makes it catch: its tempo, its mood, how busy its hook is, where the rhythm sits against the beat, whether it moves in steps or leaps, how the phrase repeats, the kind of chords, and the sound it is played on. Write new tunes that work in the same way. Never write out the tune, riff or bass line of an existing song, not even in part, in another key or slightly changed; if a line starts to sound like it, change its rhythm and its shape. If they ask for that very tune, say in "say" that these are new ones in its spirit.
+
+Takes. When a request has one clear meaning, answer with "do" and just make the change. When you are not sure what the producer wants, answer with takes instead, so that they can pick by ear:
+{"say":"one short sentence on what the choice is about","takes":[{"name":"two or three words","why":"one short sentence on how this one sounds and differs","do":[steps]},{"name":"...","why":"...","do":[steps]}]}
+Give 2 takes when it is one thing or the other, 3 otherwise, never more than 4. When the request below says to answer with takes, always do. Each take starts from the song as it is now and is complete by itself. Use takes when the request can be read in clearly different ways, when it is a matter of taste ("a different feel", "another take", "make it more interesting", "something is missing", "I'm not sure", "surprise me"), and always when the producer asks for options, versions or ideas. Make the takes really different from each other, in rhythm, sound or direction, not the same idea with small changes. Do not use takes when the request already says what to do (a tempo, a mute, a named sound or part, a style described well, filling gaps, finishing the song, building it around a picked hook, undoing or correcting something), nor for a question. The song has no vocals and cannot have any. If the request is only a question, answer in "say" with an empty "do".
+"""
+
+fn num(x: f32) -> str {
+    let r = std.f32.round(x * 100.0) / 100.0
+    if r == std.f32.round(r) { "${r.to_i32()}" } else { "$r" }
+}
+
+/// The song in the words and note format of the rules. A repeated bar is written once.
+pub fn Song.describe(s: Song) -> str {
+    let out = "Tempo ${num(s.bpm)}, key ${FLAT_NAMES[s.root.to_u64()]} ${SCALE_NAMES[s.scale.to_u64()]}, swing ${num(s.swing)}${if s.fine { " (on sixteenths)" } else { "" }}, pump ${num(s.duck)}, echo ${num(s.echo)}, room ${num(s.room)}, lay ${num(s.lay)}, loose ${num(s.loose)}.\n"
+    if !s.looks.is_empty() { out.push("Effects on the whole mix: ${write_layers(s.looks)}.\n") }
+    for q in s.sections { out.push("\"${q.name}\" starts at bar ${q.bar + 1u32}.\n") }
+    for f in s.feels {
+        out.push("Bars ${f.from + 1u32} to ${f.to + 1u32} feel \"${f.name}\": swing ${num(f.swing)}${if f.fine { " on sixteenths" } else { "" }}, lay ${num(f.lay)}, loose ${num(f.loose)}, speed ${num(f.pace)}, rise ${num(f.rise)}, filter sweep ${num(f.sweep)}, lift ${f.lift}, ${f.beats} beats")
+        out.push(if f.time == 1u32 { ", rhythm section in double time.\n" } else if f.time == 2u32 { ", drums in half time.\n" } else { ".\n" })
+    }
+    if !s.changes.is_empty() {
+        out.push("Chords:")
+        let bar: u32 = 9999u32
+        for c in s.changes { if c.bar != bar { bar = c.bar; out.push(" | bar ${bar + 1u32}:") }; out.push(" ${c.name}"); if c.at > 0u32 { out.push(" (step ${c.at / STEP})") } }
+        out.push("\n")
+    }
+    let n_tr = s.tracks.len()
+    for i in 0..n_tr {
+        let t = s.tracks[i].clone()
+        if t.is_tape() { out.push("Channel $i \"${t.name}\": a recording made by the producer, volume ${num(t.vol)}. Leave this channel alone and write music that fits it.\n"); continue }
+        out.push("Channel $i \"${t.name}\": ${t.preset}, knobs [")
+        for k in 0..8u64 { if k > 0 { out.push(",") }; out.push(num(t.knobs[k])) }
+        out.push("], volume ${num(t.vol)}, pan ${num(t.pan)}, reverb ${num(t.rev)}, echo ${num(t.dly)}")
+        if !t.layers.is_empty() { out.push(", effects ${write_layers(t.layers)}") }
+        if t.mute { out.push(", muted") }
+        out.push(".\n")
+    }
+    let used = s.used()
+    if used == 0u32 { out.push("There are no notes yet.\n"); return out }
+    let cells: Vec<str> = []
+    for _ in 0..used.to_u64() * n_tr { cells.push("") }
+    for n in s.notes {
+        if n.key >= CLIP { cells[n.bar.to_u64() * n_tr + n.ch.to_u64()].push("a recording starts at step ${n.at / STEP} and lasts ${num(s.clip_len(n.key).to_f32() / BAR.to_f32())} bars"); continue }
+        cells[n.bar.to_u64() * n_tr + n.ch.to_u64()].push("[${n.ch},${num(n.at.to_f32() / 24.0)},${num(n.len.to_f32() / 24.0)},${n.key},${num(n.vel)}${if n.art > 0u32 { ",\"${ARTS[n.art.to_u64()].lower()}\"" } else { "" }}]")
+    }
+    for c in 0..n_tr {
+        for b in 0..used.to_u64() {
+            let me = cells[b * n_tr + c].clone()
+            if me.len() == 0 { continue }
+            let same: u64 = b
+            for e in 0..b { if same == b && cells[e * n_tr + c] == me { same = e } }
+            if same < b { out.push("Channel $c bar ${b + 1}: same as bar ${same + 1}\n") } else { out.push("Channel $c bar ${b + 1}: $me\n") }
+        }
+    }
+    out
+}
+
+pub fn ask(s: Song, c: Scope, wish: str, talk: [Turn], stage: str) -> str {
+    let out = RULES.clone()
+    let last = (s.tracks.len() - 1).to_u32()
+    out.push("\nInstruments. ${catalogue()}\n")
+    out.push("\nThe song now:\n${s.describe()}")
+    if talk.len > 0 {
+        out.push("\nThe conversation so far:\n")
+        for i in (if talk.len > 10 { talk.len - 10 } else { 0 })..talk.len {
+            out.push(if talk[i].me { "Producer" } else { "You" })
+            if talk[i].me && talk[i].about.len() > 0 { out.push(" (about ${talk[i].about})") }
+            out.push(": ${talk[i].text}\n")
+        }
+    }
+    if c.all && s.used() == 0u32 {
+        out.push("\nThis is the start of a new song. If the producer has said what kind of song they want, however briefly (a song, an artist, a style, a mood), answer with \"hooks\" and \"leads\": four of each. If they have not, ask them in \"say\", in one friendly sentence, and leave \"do\" empty. Only if they ask for a whole song or a full sketch at once, write one with \"do\".\n")
+    } else if c.all {
+        out.push("\nThe request is about the whole song. You may change anything it calls for.\n")
+    } else if c.loose {
+        out.push("\nThe producer pointed at ${c.about}")
+        if c.to < MAX_BARS - 1u32 { out.push(" (bars ${c.from + 1u32} to ${c.to + 1u32}, channels ${c.t0} to ${std.num.min(c.t1, last)})") }
+        out.push(". Make a change around there. The place is a hint, not a border: use other channels, the bars before and after, and the sounds wherever that makes the idea work, without asking them to select more. The change should be heard most clearly there, and the rest of the song should still be the same song, so leave alone what the idea does not need. Change the tempo only if they ask for it. A channel's sound is heard in the whole song, a feel only in its bars.\n")
+    } else {
+        out.push("\nThe producer pointed at one place: ${c.about}. Only bars ${c.from + 1u32} to ${std.num.min(c.to, MAX_BARS - 1u32) + 1u32} of channels ${c.t0} to ${std.num.min(c.t1, last)} can change${if c.t0 == 0u32 && c.t1 >= last { ", and the feel and chords of those bars" } else { "" }}; no channels can be added or removed, and everything else stays as it is, so do not write it.\n")
+        if c.to - c.from < 32u32 { out.push("If the change should only be heard in these bars, change notes and velocities. Change a channel's sound only when they ask about the sound, because it is heard in the whole song.\n") }
+    }
+    if c.offer == PICK_SONG {
+        out.push("\nAnswer with \"takes\", three of them, however clear the request is: the producer always wants to pick by ear. Each one does what was asked in a way of its own. A question is still answered in \"say\".\n")
+    } else if c.offer == PICK_SOUND {
+        out.push("\nThe producer wants a new sound for channel ${c.t0}. Answer with \"takes\", three clearly different sounds that fit the words and the part it plays. The \"do\" of each is one step, {\"sound\":${c.t0},\"instrument\":...,\"knobs\":[all 8],\"effects\":[...]}: start from the instrument in the list that comes closest, turn its knobs until it is a sound of its own, and add the effects that finish it. Name each take after how it sounds, in two or three words. Do not write notes and do not change the volume, the name of the channel or anything else.\n")
+    } else if c.offer == PICK_FX {
+        out.push("\nThe producer wants an effect on channel ${c.t0}. Answer with \"takes\", three clearly different ways to do it. The \"do\" of each is one step, {\"stack\":${c.t0},\"effect\":{...}}, with the name of the take as the name of the effect. It goes on top of the effects that are there, so do not repeat those. Do not change anything else.\n")
+    }
+    out.push(stage)
+    out.push("\nThe producer says: \"${wish.trim()}\"\n")
+    out
+}
+
+/// The outermost JSON object in a reply that may carry stray text.
+pub fn carve(text: str) -> str {
+    let b: [u8] = text
+    let from: u64 = 0
+    while from < b.len && b[from] != '{' { from += 1 }
+    let to = b.len
+    while to > from && b[to - 1] != '}' { to -= 1 }
+    text[from..to]
+}
+
+fn real(v: std.json.Value) -> Option<f64> {
+    if v.as_f64() is .Some(f) { if std.f64.is_finite(f) { return .Some(std.num.clamp(f, -1.0e6, 1.0e6)) } }
+    .None
+}
+
+fn n_at(v: std.json.Value, i: u64, other: f64) -> f64 {
+    if v.at_view(i) is .Some(x) { return real(x) ?? other }
+    other
+}
+
+/// A 0 to 1 setting, or what it was.
+fn dial(v: std.json.Value, key: str, now: f32) -> f32 {
+    if v.get_view(key) is .Some(x) { if real(x) is .Some(f) { return unit(f.to_f32()) } }
+    now
+}
+
+fn text_of(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(x) { if x.as_str() is .Some(t) { return t } }
+    ""
+}
+
+/// The whole numbers in a list, or a single one, that lie between `lo` and `hi`.
+fn list_of(v: std.json.Value, key: str, lo: f64, hi: f64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let .Some(x) = v.get_view(key) else { return out }
+    if real(x) is .Some(f) { if f >= lo && f <= hi { out.push(f.to_u32()) }; return out }
+    for i in 0..std.num.min(x.len(), 256) {
+        let f = n_at(x, i, -1.0)
+        if f >= lo && f <= hi { out.push(f.to_u32()) }
+    }
+    out
+}
+
+/// The "bars" of a step, counted from 0, or the whole scope.
+fn span_of(v: std.json.Value, c: Scope, used: u32) -> (u32, u32) {
+    let b = list_of(v, "bars", 1.0, 512.0)
+    if b.len() == 0 { return (c.from, std.num.min(c.to, std.num.max(used, c.from + 8u32) - 1u32)) }
+    let a = b[0] - 1u32
+    let z = b[b.len() - 1] - 1u32
+    (std.num.min(a, z), std.num.max(a, z))
+}
+
+fn find(names: [str], want: str) -> Option<u64> {
+    for i in 0..names.len { if names[i].lower() == want.lower() { return .Some(i) } }
+    .None
+}
+
+/// Runs an answer. Returns what the AI says, or fails without changing the song.
+pub fn Song.apply(mut s: Song, c: Scope, text: str, seed: u32) -> str fails { std.json.Bad, std.Malformed } {
+    let v = std.json.Value.parse(carve(text))?
+    s.carry(v, c, seed)?
+    text_of(v, "say")
+}
+
+/// The takes in an answer, each run on a copy of the song. Those that change nothing are left out.
+pub fn Song.takes(s: Song, c: Scope, text: str, seed: u32) -> Vec<Take> {
+    let out: Vec<Take> = []
+    let .Some(v) = (try std.json.Value.parse(carve(text))).ok() else { return out }
+    let .Some(all) = v.get_view("takes") else { return out }
+    for i in 0..std.num.min(all.len(), 4) {
+        let .Some(one) = all.at_view(i) else { continue }
+        let song = s.clone()
+        let ok: Option<()> = try song.carry(one, c, seed + i.to_u32() * 977u32)
+        if ok.is_none() || std.json.encode(song) == std.json.encode(s) { continue }
+        if c.offer == PICK_SOUND || c.offer == PICK_FX {
+            // Only the sound was asked for. What the person had stacked on it stays.
+            let me = c.t0.to_u64()
+            let t = s.tracks[me].clone()
+            let new = song.tracks[me].clone()
+            t.kind = new.kind; t.preset = new.preset.clone(); t.knobs = new.knobs.clone()
+            t.layers = new.layers.clone()
+            let n = t.layers.len()
+            if c.offer == PICK_SOUND {
+                for i in 0..n { t.layers[i].own = true }
+                for l in s.tracks[me].layers { if !l.own && !t.layers.contains(l) { let _ = stack_on(mut t.layers, l.clone()) } }
+            } else if c.swap.to_u64() + 1 < n {
+                let l = t.layers.remove(n - 1) ?? Layer { name: "" }
+                l.own = t.layers[c.swap.to_u64()].own
+                t.layers[c.swap.to_u64()] = move l
+            }
+            song = s.clone()
+            song.tracks[me] = move t
+            if song == s { continue }
+        }
+        let name = text_of(one, "name")
+        out.push(Take { name: if name.len() > 0 { short(name, 40) } else { "Take ${out.len() + 1}" }, why: short(text_of(one, "why"), 240), song: move song })
+    }
+    out
+}
+
+/// What the AI says about its takes.
+pub fn takes_words(text: str) -> str {
+    let .Some(v) = (try std.json.Value.parse(carve(text))).ok() else { return "" }
+    text_of(v, "say")
+}
+
+/// Runs the steps in `v` on the song, or fails and leaves it alone.
+fn Song.carry(mut s: Song, v: std.json.Value, c: Scope, seed: u32) fails { std.Malformed } {
+    let talks = text_of(v, "say").len() > 0
+    let next = s.clone()
+    let ran: u64 = 0
+    let asked: u64 = 0
+    if v.get_view("do") is .Some(steps) {
+        asked = steps.len()
+        for i in 0..std.num.min(steps.len(), 200) {
+            if steps.at_view(i) is .Some(one) { if next.run(one, c, seed + i.to_u32()) { ran += 1 } }
+        }
+    }
+    if (asked > 0 && ran == 0) || (asked == 0 && !talks) { fail std.Malformed { at: 0 } }
+    // Recordings can not be written again, so they stay where the person put them.
+    let kept: Vec<Note> = []
+    for n in next.notes { if n.key < CLIP { kept.push(n) } }
+    for n in s.notes { if n.key >= CLIP { kept.push(n) } }
+    next.notes = move kept
+    let gone: Vec<u32> = []
+    for i in next.gone { if i.to_u64() >= s.tracks.len() || !s.tracks[i.to_u64()].is_tape() { gone.push(i) } }
+    next.gone = move gone
+    // Channels the answer takes out go last, so that numbers keep their meaning while it runs.
+    if c.all { let gone = next.gone.clone(); gone.sort(); let i = gone.len(); while i > 0 { i -= 1; let _ = next.drop_track(gone[i]) } }
+    if c.all {
+        next.gone.clear()
+        // A tune that was just written has to meet the beat. One that was there already is left alone.
+        for i in 0..next.tracks.len() {
+            if !next.tuned(i) { continue }
+            let mine = next.notes_of(i.to_u32())
+            if late_by(mine) == 0u32 { continue }
+            let same = false
+            for k in 0..s.tracks.len() { if s.tracks[k].name == next.tracks[i].name && s.notes_of(k.to_u32()).len() == mine.len() { same = true } }
+            if same { continue }
+            let kept: Vec<Note> = []
+            for n in next.notes { if n.ch.to_u64() != i { kept.push(n) } }
+            for n in on_beat(mine) { kept.push(n) }
+            next.notes = move kept
+        }
+        next.title = s.title.clone()
+        // The key is settled with the hook. Changing it later would pull the tunes apart.
+        if s.used() > 0u32 { next.root = s.root; next.scale = s.scale }
+        // Swing goes to the off-beats that the finished song really has.
+        if next.swing != s.swing { next.fine = next.sixteenths() }
+        s = move next
+    } else {
+        // Whatever was written outside the scope is dropped, and what was there before comes back.
+        let notes: Vec<Note> = []
+        for n in s.notes { if !c.has(n) { notes.push(n) } }
+        for n in next.notes { if c.has(n) && n.ch.to_u64() < s.tracks.len() { notes.push(n) } }
+        s.notes = move notes
+        for i in 0..s.tracks.len() { if i.to_u32() >= c.t0 && i.to_u32() <= c.t1 { s.tracks[i] = next.tracks[i].clone() } }
+        if c.t0 == 0u32 && c.t1.to_u64() + 1 >= s.tracks.len() {
+            let to = std.num.min(c.to, MAX_BARS - 1u32)
+            s.clear_feel(c.from, to)
+            for f in next.feels { if f.to >= c.from && f.from <= to { let g = f.clone(); g.from = std.num.max(f.from, c.from); g.to = std.num.min(f.to, to); s.set_feel(g) } }
+            s.clear_changes(c.from, to)
+            for q in next.changes { if q.bar >= c.from && q.bar <= to { s.changes.push(q.clone()) } }
+        }
+    }
+    s.mend()
+    s.bars = std.num.max(s.used(), 1u32)
+}
+
+/// Carries out one step. Returns false when it makes no sense.
+fn Song.run(mut s: Song, v: std.json.Value, c: Scope, seed: u32) -> bool {
+    let (from, to) = span_of(v, c, s.used())
+    let last = std.num.min(to, std.num.max(s.used(), from + 1u32) - 1u32)
+    let top = (s.tracks.len() - 1).to_f64()
+    // A new channel or a copy also says how the notes go along, so they come before plain notes.
+    if v.get_view("add") is .Some(_) {
+        let .Some(p) = find_sound(text_of(v, "add")) else { return false }
+        let .Some(i) = s.add_track(p, text_of(v, "name")) else { return false }
+        s.dress(v, i.to_u64())
+        return true
+    }
+    if v.get_view("duplicate") is .Some(_) {
+        let which = list_of(v, "duplicate", 0.0, top)
+        if which.is_empty() { return false }
+        let notes = true
+        if v.get_view("notes") is .Some(x) { if x.as_bool() is .Some(b) { notes = b } }
+        if !s.copy_track(which[0], notes, true) { return false }
+        s.dress(v, s.tracks.len() - 1)
+        return true
+    }
+    if v.get_view("remove") is .Some(_) {
+        let which = list_of(v, "remove", 0.0, top)
+        for i in which { if !s.gone.contains(i) { s.gone.push(i) } }
+        return !which.is_empty()
+    }
+    if v.get_view("notes") is .Some(ns) {
+        let bars = list_of(v, "in", 1.0, 512.0)
+        if bars.is_empty() { bars = list_of(v, "bar", 1.0, 512.0) }
+        let fresh: Vec<Note> = []
+        for j in 0..std.num.min(ns.len(), 600) {
+            let .Some(n) = ns.at_view(j) else { continue }
+            if n.len() < 4 { continue }
+            let ch = n_at(n, 0, -1.0)
+            let step = n_at(n, 1, -1.0)
+            if ch < 0.0 || ch > top || step < 0.0 || step >= 16.0 { continue }
+            let note = Note {
+                bar: 0u32, at: std.num.min(std.f64.round(step * 24.0).to_u32(), BAR - 1u32), ch: ch.to_u32()
+                len: std.f64.round(std.num.clamp(n_at(n, 2, 1.0), 0.125, 64.0) * 24.0).to_u32()
+                key: std.num.clamp(n_at(n, 3, 60.0), 0.0, 127.0).to_u32(), vel: n_at(n, 4, 0.8).to_f32()
+                art: if n.at_view(5) is .Some(x) { (find(ARTS, x.as_str() ?? "") ?? 0).to_u32() } else { 0u32 }
+            }
+            if tidy(note) is .Some(ok) { fresh.push(ok) }
+        }
+        if fresh.is_empty() || bars.is_empty() { return false }
+        for b in bars {
+            for t in 0..s.tracks.len().to_u32() {
+                let mine = false
+                for n in fresh { if n.ch == t { mine = true } }
+                if mine { s.clear_bars(b - 1u32, b - 1u32, .Some(t)) }
+            }
+            for n in fresh { if s.notes.len() < MAX_NOTES { s.notes.push(Note { bar: b - 1u32, ..n }) } }
+        }
+        return true
+    }
+    if v.get_view("copy") is .Some(_) {
+        let src = list_of(v, "copy", 1.0, 512.0)
+        let dst = list_of(v, "to", 1.0, 512.0)
+        let some = list_of(v, "tracks", 0.0, top)
+        if src.is_empty() || dst.is_empty() { return false }
+        let a = src[0] - 1u32
+        let n_bars = std.num.max(src[src.len() - 1], src[0]) - a
+        let held: Vec<Note> = []
+        for n in s.notes { if n.bar >= a && n.bar < a + n_bars && (some.is_empty() || holds(some, n.ch)) { held.push(Note { bar: n.bar - a, ..n }) } }
+        for d in dst {
+            for t in 0..s.tracks.len().to_u32() { if some.is_empty() || holds(some, t) { s.clear_bars(d - 1u32, d + n_bars - 2u32, .Some(t)) } }
+            for n in held { if n.bar + d - 1u32 < MAX_BARS && s.notes.len() < MAX_NOTES { s.notes.push(Note { bar: n.bar + d - 1u32, ..n }) } }
+        }
+        return true
+    }
+    if v.get_view("clear") is .Some(_) {
+        for t in list_of(v, "clear", 0.0, top) { s.clear_bars(from, to, .Some(t)) }
+        return true
+    }
+    if v.get_view("move") is .Some(_) {
+        let by: f64 = 0.0
+        if v.get_view("by") is .Some(x) { by = std.num.clamp(real(x) ?? 0.0, -48.0, 48.0) }
+        for t in list_of(v, "move", 0.0, top) { s.shift(from, to, t, by.to_i32()) }
+        return true
+    }
+    if v.get_view("beat") is .Some(_) {
+        let .Some(k) = find(BEATS, text_of(v, "beat")) else { return false }
+        s.make_beat(from, to, k, seed); return true
+    }
+    if v.get_view("chords") is .Some(_) { return s.write_changes(from, to, text_of(v, "chords")) }
+    if v.get_view("feel") is .Some(_) {
+        let name = text_of(v, "feel")
+        if name.lower() == "none" { s.clear_feel(from, to); return true }
+        let had = s.feel_at(from)
+        let f = if find(FEELS, name) is .Some(k) { feel_of(k, from, to) } else { let g = had ?? feel_of(0, from, to); g.from = from; g.to = to; g.name = name; g }
+        f.swing = dial(v, "swing", f.swing)
+        f.lay = dial(v, "lay", f.lay)
+        f.loose = dial(v, "loose", f.loose)
+        if v.get_view("sixteenths") is .Some(x) { if x.as_bool() is .Some(b) { f.fine = b } }
+        if v.get_view("speed") is .Some(x) { if real(x) is .Some(q) { f.pace = std.num.clamp(q, 0.4, 2.5).to_f32() } }
+        if v.get_view("rise") is .Some(x) { if real(x) is .Some(q) { f.rise = std.num.clamp(q, -1.0, 1.0).to_f32() } }
+        if v.get_view("sweep") is .Some(x) { if real(x) is .Some(q) { f.sweep = std.num.clamp(q, -1.0, 1.0).to_f32() } }
+        if v.get_view("lift") is .Some(x) { if real(x) is .Some(q) { f.lift = std.num.clamp(q, -12.0, 12.0).to_i32() } }
+        let beats = list_of(v, "beats", 2.0, 5.0)
+        if beats.len() > 0 { f.beats = beats[0] }
+        let own = text_of(v, "name")
+        if own.trim().len() > 0 { f.name = own }
+        s.set_feel(f)
+        return true
+    }
+    if v.get_view("comp") is .Some(_) {
+        let .Some(k) = find(COMPS, text_of(v, "comp")) else { return false }
+        let .Some(ch) = s.on(v, COMP, top) else { return false }
+        s.make_comp(ch, from, last_bar(s, v, to, last), k, seed); return true
+    }
+    if v.get_view("bass") is .Some(_) {
+        let .Some(k) = find(BASSES, text_of(v, "bass")) else { return false }
+        let .Some(ch) = s.on(v, BASS, top) else { return false }
+        s.make_bass(ch, from, last_bar(s, v, to, last), k, seed); return true
+    }
+    if v.get_view("line") is .Some(_) {
+        let .Some(k) = find(LINES, text_of(v, "line")) else { return false }
+        let .Some(ch) = s.on(v, LEAD, top) else { return false }
+        s.make_line(ch, from, last_bar(s, v, to, last), k, seed); return true
+    }
+    if v.get_view("arp") is .Some(_) {
+        let .Some(k) = find(ARPS, text_of(v, "arp")) else { return false }
+        let .Some(ch) = s.on(v, ARP, top) else { return false }
+        s.make_arp(ch, from, last_bar(s, v, to, last), k, seed); return true
+    }
+    if v.get_view("riff") is .Some(_) {
+        let .Some(k) = find(RIFFS, text_of(v, "riff")) else { return false }
+        let .Some(ch) = s.on(v, RIFF, top) else { return false }
+        s.make_riff(ch, from, last_bar(s, v, to, last), k, seed); return true
+    }
+    if v.get_view("moment") is .Some(_) {
+        let .Some(k) = find(MOMENTS, text_of(v, "moment")) else { return false }
+        s.make_moment(from, last_bar(s, v, to, last), k); return true
+    }
+    if v.get_view("harmony") is .Some(_) {
+        let src = list_of(v, "harmony", 0.0, top)
+        let dst = list_of(v, "on", 0.0, top)
+        if src.is_empty() || dst.is_empty() || src[0] == dst[0] { return false }
+        s.harmonise(src[0], dst[0], from, to); return true
+    }
+    if v.get_view("sections") is .Some(q) {
+        let names: Vec<Section> = []
+        for i in 0..std.num.min(q.len(), 16) {
+            let .Some(one) = q.at_view(i) else { continue }
+            let name = text_of(one, "name")
+            let bar = list_of(one, "bar", 1.0, 512.0)
+            if bar.len() > 0 && name.len() > 0 && name.len() < 24 { names.push(Section { bar: bar[0] - 1u32, name }) }
+        }
+        if names.is_empty() { return false }
+        s.sections = move names
+        return true
+    }
+    if v.get_view("stack") is .Some(_) {
+        let which = list_of(v, "stack", 0.0, top)
+        let hit = false
+        if v.get_view("effect") is .Some(x) { if read_layer(x) is .Some(l) { for i in which { if stack_on(mut s.tracks[i.to_u64()].layers, l.clone()) { hit = true } } } }
+        return hit
+    }
+    if v.get_view("mix_effects") is .Some(q) {
+        let list = read_layers(q)
+        if q.len() > 0 && list.is_empty() { return false }
+        s.looks = move list
+        return true
+    }
+    if v.get_view("sound") is .Some(_) {
+        let which = list_of(v, "sound", 0.0, top)
+        for t in which { s.dress(v, t.to_u64()) }
+        return !which.is_empty()
+    }
+    // What is left can only be song settings.
+    let hit = false
+    if v.get_view("tempo") is .Some(x) { if real(x) is .Some(f) { s.bpm = std.num.clamp(f, 40.0, 320.0).to_f32(); hit = true } }
+    let key = text_of(v, "key")
+    if key.len() > 0 {
+        let flats: [str; 12] = ["B#", "Db", "D", "Eb", "Fb", "E#", "Gb", "G", "Ab", "A", "Bb", "Cb"]
+        if find(NOTE_NAMES, key) is .Some(k) { s.root = k.to_u32(); hit = true } else if find(flats, key) is .Some(k) { s.root = k.to_u32(); hit = true }
+    }
+    if find(SCALE_NAMES, text_of(v, "scale")) is .Some(k) { s.scale = k.to_u32(); hit = true }
+    let was = s.swing + s.duck + s.echo + s.room + s.lay + s.loose
+    s.lay = dial(v, "lay", s.lay)
+    s.loose = dial(v, "loose", s.loose)
+    if v.get_view("swing").is_some() { s.fine = false }
+    s.swing = dial(v, "swing", s.swing)
+    s.duck = dial(v, "pump", s.duck)
+    s.echo = dial(v, "echo", s.echo)
+    s.room = dial(v, "room", s.room)
+    hit || was != s.swing + s.duck + s.echo + s.room + s.lay + s.loose
+}
+
+fn holds(list: [u32], x: u32) -> bool {
+    for i in list { if i == x { return true } }
+    false
+}
+
+/// Bars a stock part fills: the ones named, or up to the end of the song.
+fn last_bar(s: Song, v: std.json.Value, to: u32, last: u32) -> u32 { if v.get_view("bars").is_some() || s.used() == 0u32 { to } else { last } }
+
+/// The channel a stock part goes to: the one named, or the first with that job, or a new one.
+fn Song.on(mut s: Song, v: std.json.Value, part: u32, top: f64) -> Option<u32> {
+    let which = list_of(v, "on", 0.0, top)
+    if which.len() > 0 { return .Some(which[0]) }
+    s.need(part)
+}
+
+/// Changes the instrument, effects and mix of a channel.
+fn Song.dress(mut s: Song, v: std.json.Value, i: u64) {
+    let k = s.tracks[i].clone()
+    if find_sound(text_of(v, "instrument")) is .Some(p) { let was = k.preset.clone(); k.wear(p); if k.name.starts_with(was) { k.name = p.name.clone() } }
+    if v.get_view("effects") is .Some(q) {
+        let list = read_layers(q)
+        if q.len() == 0 || !list.is_empty() { k.layers = move list; mend_layers(mut k.layers) }
+    }
+    if v.get_view("knobs") is .Some(q) { for j in 0..std.num.min(q.len(), 8) { k.knobs[j] = unit(n_at(q, j, k.knobs[j].to_f64()).to_f32()) } }
+    let name = text_of(v, "name").trim()
+    if name.len() > 0 && v.get_view("add").is_none() { k.name = short(name, 24) }
+    k.vol = dial(v, "volume", k.vol)
+    k.rev = dial(v, "reverb", k.rev)
+    k.dly = dial(v, "echo", k.dly)
+    if v.get_view("pan") is .Some(x) { k.pan = std.num.clamp(real(x) ?? 0.0, -1.0, 1.0).to_f32() }
+    if v.get_view("mute") is .Some(x) { if x.as_bool() is .Some(b) { k.mute = b } }
+    s.tracks[i] = move k
+}

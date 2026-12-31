@@ -1,0 +1,373 @@
+/// The top bar: playing, the heart monitor, the tempo, the whole song's effects, Live Recording, and the rest.
+namespace seahawk
+
+const TEAL: u32 = 0x5CF2D6u32
+const SOFT: u32 = 0xB4BDC2u32
+
+/// Where the parts of the top bar are, from left to right. All share one height.
+@derive(Copy)
+pub struct Deck { pub y: f32, pub h: f32, pub mon_x: f32, pub mon_w: f32, pub bpm_x: f32, pub bpm_w: f32, pub fx_x: f32, pub fx_w: f32, pub live_x: f32, pub live_w: f32, pub end_x: f32, pub end_w: f32 }
+
+pub fn deck_of(w: f32) -> Deck {
+    let end_w: f32 = 172.0
+    let bpm_w: f32 = 112.0
+    let left = GAP + 116.0
+    let end_x = w - GAP - end_w
+    let room = end_x - left - bpm_w - 4.0 * 8.0
+    let fx_w = std.num.clamp(room * 0.24, 204.0, 340.0)
+    let live_w = std.num.clamp((room - fx_w) * 0.58, 374.0, 1080.0)
+    let mon_w = room - fx_w - live_w
+    let bpm_x = left + mon_w + 8.0
+    let fx_x = bpm_x + bpm_w + 8.0
+    Deck { y: 10.0, h: TOP - 20.0, mon_x: left, mon_w, bpm_x, bpm_w, fx_x, fx_w, live_x: fx_x + fx_w + 8.0, live_w, end_x, end_w }
+}
+
+/// The part of the song a bar is in, and the first bar of the next one.
+fn Song.section_at(s: Song, bar: u32) -> (str, Option<(u32, str)>) {
+    let now = ""
+    let from: i32 = -1
+    let next: Option<(u32, str)> = .None
+    for q in s.sections {
+        if q.bar <= bar && q.bar.to_i32() > from { now = q.name.clone(); from = q.bar.to_i32() }
+        if q.bar > bar && (match next { .Some(n) => q.bar < n.0, .None => true }) { next = .Some((q.bar, q.name.clone())) }
+    }
+    (now, next)
+}
+
+fn minutes(secs: f64) -> str { let t = std.num.max(secs, 0.0).to_u32(); "${t / 60u32}:${if t % 60u32 < 10u32 { "0" } else { "" }}${t % 60u32}" }
+
+pub fn Scene.top_bar(mut o: Scene, s: App, f: Frame) {
+    let d = deck_of(f.w)
+    let y = d.y
+    let h = d.h
+    // The name stands under the Mac's window buttons, so the two never meet.
+    o.put(K_LOGO, GAP - 2.0, y + 17.0, 112.0, 36.0, 0xFF3355u32, 1.0, [s.beats[0], if s.playing { 1.0 } else { 0.0 }, 0.0, 0.0], 0u32)
+    o.say("HEART", GAP + 42.0, y + 20.5, 66.0, 14.5, 16u8, INK, 0u8)
+    o.say("BEAT", GAP + 42.0, y + 34.5, 66.0, 14.5, 16u8, 0xFF6B82u32, 0u8)
+    let py = y + 52.0
+    let ph = h - 52.0
+    let red = s.rec
+    o.put(K_BUTTON, GAP, py, 62.0, ph, if red { 0xFF4D5Eu32 } else { 0x86D454u32 }, 1.0, [12.0, if s.playing { 2.0 } else { 1.0 }, 0.0, 0.0], (if s.playing { 1u32 } else { 0u32 }) | (if inside(s, GAP, py, 62.0, ph) { 2u32 } else { 0u32 }))
+    o.hit(.Play, GAP, py, 62.0, ph)
+    // Two ways to play: on through the song, or round and round the chosen bars.
+    for i in 0..2u32 {
+        let on = s.whole == (i == 0u32)
+        let by = py + i.to_f32() * (ph * 0.5 + 1.0)
+        o.put(K_BUTTON, GAP + 68.0, by, 40.0, ph * 0.5 - 1.0, AMBER, 1.0, [8.0, 3.0 + i.to_f32(), 0.0, 0.0], (if on { 1u32 } else { 0u32 }) | (if inside(s, GAP + 68.0, by, 40.0, ph * 0.5 - 1.0) { 2u32 } else { 0u32 }))
+        o.hit(.Mode { whole: i == 0u32 }, GAP + 68.0, by, 40.0, ph * 0.5)
+    }
+    o.pulse(s, d)
+    o.tempo(s, d)
+    o.whole_fx(s, d)
+    o.live(s, d)
+    // Files, the look of the app, and the agent.
+    let b: [(Act, str); 9] = [(.Undo, "Undo"), (.Redo, "Redo"), (.New, "New"), (.Open, "Open"), (.Save, "Save"), (.Export, "Export"), (.Party, "Party"), (.Themes, "Theme"), (.Setup, "Setup")]
+    let bw = (d.end_w - 8.0) / 3.0
+    let bh = (h - 8.0) / 3.0
+    for i in 0..9u64 {
+        let act = b[i].0
+        let on = if act == .Party { s.party } else if act == .Themes { s.theming } else { act == .Setup && s.setup }
+        let tint: u32 = if act == .Party { 0xFF5470u32 } else if act == .Setup || act == .Themes { TEAL } else { INK }
+        let bx = d.end_x + (i % 3).to_f32() * (bw + 4.0)
+        let by = y + (i / 3).to_f32() * (bh + 4.0)
+        o.put(K_BUTTON, bx, by, bw, bh, tint, 1.0, [8.0, 0.0, 0.0, 0.0], (if on { 1u32 } else { 0u32 }) | (if inside(s, bx, by, bw, bh) { 2u32 } else { 0u32 }))
+        o.say(b[i].1, bx, by + bh * 0.5 - 7.5, bw, 12.0, if i > 5 { 3u8 } else { 1u8 }, if on { 0x15191Cu32 } else if i > 5 { tint } else { INK }, 1u8)
+        o.hit(act, bx, by, bw, bh)
+    }
+}
+
+/// The heart monitor: two bars of the song as a pulse, a spike for every kick, with a light that runs along.
+fn Scene.pulse(mut o: Scene, s: App, d: Deck) {
+    let x = d.mon_x
+    let y = d.y
+    let w = d.mon_w
+    let h = d.h
+    let used = s.song.used()
+    let (hb, ha) = s.head()
+    let bar = if s.playing { hb } else { s.sel_from }
+    let at: f32 = if s.playing { ha } else { 0.0f32 }
+    let pair = bar / 2u32 * 2u32
+    let kicks: u32 = 0u32
+    let snares: u32 = 0u32
+    let phase: f32 = 0.0
+    if used > 0u32 && s.playing {
+        let any = false
+        for n in s.song.notes {
+            if n.bar < pair || n.bar > pair + 1u32 || !s.song.audible(n.ch.to_u64()) { continue }
+            let p = s.song.tracks[n.ch.to_u64()].part
+            let bit = 1u32 << std.num.min((n.bar - pair) * 16u32 + n.at / STEP, 31u32)
+            if p == KICK { kicks = kicks | bit; any = true } else if p == SNARE { snares = snares | bit }
+        }
+        // Without a kick the first beat of every bar still shows that it lives.
+        if !any { kicks = 0x00010001u32 }
+        phase = ((bar - pair).to_f32() + at / 384.0) * 0.5
+    } else {
+        // At rest: a slow, calm heart.
+        kicks = 0x01010101u32
+        phase = ((since(std.perf.now_ns(), s.t0) / 1000000) % 4400).to_f32() / 4400.0
+    }
+    let tint: u32 = if s.rec { 0xFF4D5Eu32 } else { TEAL }
+    o.put(K_PULSE, x, y, w, h, tint, 1.0, [phase, s.beats[0], if s.playing { 1.0 } else { 0.0 }, 0.0], snares)
+    o.insts[o.insts.len() - 1].z1 = kicks
+    // Where the song is, and what comes next.
+    let (now, next) = s.song.section_at(bar)
+    let place = if used == 0u32 { "Ready for a song" } else if now.len() > 0 { now } else { "Bar ${bar + 1u32}" }
+    let left = std.num.min(w * 0.52, 260.0)
+    o.say(clip_to(place, 17.0, left - 8.0), x + 14.0, y + 9.0, left, 17.0, 16u8, INK, 0u8)
+    let room = w - left - 32.0
+    if next is .Some(n) {
+        let away = n.0 - bar
+        let text = if s.playing { "${n.1} in $away ${if away == 1u32 { "bar" } else { "bars" }}" } else { "Next: ${n.1}" }
+        if text_w(text, 11.5) > room { text = n.1.clone() }
+        o.say(clip_to(text, 11.5, room), x + w - 14.0 - room, y + 12.5, room, 11.5, 1u8, if away <= 4u32 && s.playing { AMBER } else { SOFT }, 2u8)
+    }
+    let key = "${FLAT_NAMES[s.song.root.to_u64()]} ${SHORT_SCALES[s.song.scale.to_u64()]}"
+    let kw = text_w(key, 12.0) + 18.0
+    let ky = y + h - 27.0
+    o.put(K_FLAT, x + 10.0, ky, kw, 20.0, tint, 0.14, [10.0, 0.0, 0.0, 0.0], 0u32)
+    o.say(key, x + 10.0, ky + 2.5, kw, 12.0, 3u8, INK, 1u8)
+    if used > 0u32 {
+        let spent = s.start_of(bar).to_f64() / 96.0 * 60.0 / s.song.bpm.to_f64() + at.to_f64() / 96.0 * 60.0 / s.song.bpm.to_f64()
+        let all = s.starts[s.starts.len() - 1].to_f64() / 96.0 * 60.0 / s.song.bpm.to_f64()
+        let time = "${minutes(spent)} / ${minutes(all)}"
+        o.say(if w > 300.0 { "Bar ${bar + 1u32} of $used    $time" } else { time }, x + kw + 16.0, ky + 3.0, w - kw - 30.0, 11.5, 1u8, SOFT, 2u8)
+    }
+}
+
+/// The tempo: drag the number, step it, tap it, or go back to the steps the song was made with.
+fn Scene.tempo(mut o: Scene, s: App, d: Deck) {
+    let x = d.bpm_x
+    let y = d.y
+    let w = d.bpm_w
+    o.panel(x, y, w, d.h, "")
+    let hot = inside(s, x + 6.0, y + 4.0, w - 12.0, 44.0) || (s.drag.on && s.drag.act == .Bpm)
+    o.say("${std.f32.round(s.song.bpm).to_i32()}", x + 8.0, y + 5.0, 66.0, 33.0, 16u8, if hot { AMBER } else { INK }, 1u8)
+    o.say("BPM", x + 72.0, y + 21.0, 32.0, 11.0, 3u8, SOFT, 0u8)
+    o.hit(.Bpm, x + 6.0, y + 4.0, w - 12.0, 44.0)
+    let bw = (w - 24.0) / 3.0
+    o.button(s, .Nudge { by: -1i32 }, x + 8.0, y + 50.0, bw - 4.0, 26.0, "-", false, INK)
+    o.button(s, .Nudge { by: 1i32 }, x + 8.0 + bw, y + 50.0, bw - 4.0, 26.0, "+", false, INK)
+    o.button(s, .Tap, x + 8.0 + bw * 2.0, y + 50.0, bw + 8.0, 26.0, "Tap", false, AMBER)
+    o.put(K_BUTTON, x + 8.0, y + 82.0, w - 16.0, d.h - 90.0, TEAL, 1.0, [8.0, 0.0, 0.0, 0.0], if inside(s, x + 8.0, y + 82.0, w - 16.0, d.h - 90.0) { 2u32 } else { 0u32 })
+    o.say("Wizard", x + 8.0, y + 82.0 + (d.h - 90.0) * 0.5 - 7.5, w - 16.0, 12.0, 3u8, TEAL, 1u8)
+    o.hit(.Wizard, x + 8.0, y + 82.0, w - 16.0, d.h - 90.0)
+}
+
+/// Effects over everything.
+fn Scene.whole_fx(mut o: Scene, s: App, d: Deck) {
+    let x = d.fx_x
+    let y = d.y
+    o.panel(x, y, d.fx_w, d.h, "")
+    let vals: [f32; 8] = [s.song.master, s.song.duck, s.song.echo / 0.9, s.song.room, s.song.swing, s.song.lay, s.song.loose, if s.song.looks.is_empty() { 0.0 } else { s.song.looks[0].mix }]
+    let names: [str; 8] = ["Volume", "Pump", "Echo", "Room", "Swing", "Lay back", "Loose", "Color"]
+    let acts: [Act; 8] = [.Master { i: 0u32 }, .Master { i: 1u32 }, .Master { i: 2u32 }, .Master { i: 3u32 }, .Swing, .Lay, .Loose, if s.song.looks.is_empty() { .Globe { i: G_COLOR } } else { .Look }]
+    let each = (d.fx_w - 12.0) / 4.0
+    let row = (d.h - 10.0) / 2.0
+    for i in 0..8u64 {
+        let act = acts[i]
+        o.knob(s, act, x + 6.0 + each * ((i % 4).to_f32() + 0.5), y + 7.0 + (i / 4).to_f32() * row, 32.0, vals[i], names[i], if i == 7 { 0xF274B8u32 } else if i > 3 { 0x4FA9FFu32 } else { AMBER }, false)
+    }
+}
+
+/// Live Recording: one button to record, and the effects to play while it runs.
+fn Scene.live(mut o: Scene, s: App, d: Deck) {
+    let x = d.live_x
+    let y = d.y
+    let w = d.live_w
+    let h = d.h
+    o.panel(x, y, w, h, "")
+    let red: u32 = 0xFF4D5Eu32
+    let side: f32 = 92.0
+    o.say("Live Recording", x + 6.0, y + 7.0, side, 12.5, 16u8, if s.rec { red } else { INK }, 1u8)
+    let size = h - 48.0
+    let rx = x + 6.0 + (side - size) * 0.5
+    let (_, at) = s.head()
+    o.put(K_REC, rx, y + 26.0, size, size, red, 1.0, [if s.rec { 1.0 } else { 0.0 }, s.beats[0], at / 384.0, 0.0], if inside(s, rx, y + 26.0, size, size) { 2u32 } else { 0u32 })
+    o.say(if s.rec { "Stop" } else { "Record" }, x + 6.0, y + h - 19.0, side, 11.5, 3u8, if s.rec { red } else { SOFT }, 1u8)
+    o.hit(.Arm, x + 6.0, y + 24.0, side, h - 26.0)
+    // The pads: two rows where there is room, else three.
+    let px = x + side + 12.0
+    let pw = w - side - 19.0
+    let cols: u32 = if pw >= 250.0 { 6u32 } else { 4u32 }
+    let rows = 12u32 / cols
+    let cw = (pw + 5.0) / cols.to_f32()
+    let ch = (h - 14.0 + 5.0) / rows.to_f32()
+    for i in 0..12u32 {
+        let k = i.to_u64()
+        let bx = px + (i % cols).to_f32() * cw
+        let by = y + 7.0 + (i / cols).to_f32() * ch
+        let bw = cw - 5.0
+        let tall = ch - 5.0
+        let on = (s.rec && s.pads[k]) || s.move_on(i)
+        let tint = PADS[k].4
+        o.put(K_LIVE, bx, by, bw, tall, tint, 1.0, [if on { 1.0 } else { 0.0 }, s.beats[0], i.to_f32(), if s.rec { 1.0 } else { 0.0 }], if inside(s, bx, by, bw, tall) { 2u32 } else { 0u32 })
+        let ink: u32 = if on { 0x0C1013u32 } else if s.rec { INK } else { 0xA4AEB3u32 }
+        let big = tall > 40.0
+        // The key that plays it, as the cap of a key.
+        let kx = bx + 4.0
+        let ky = if big { by + 4.0 } else { by + tall * 0.5 - 7.5 }
+        o.put(K_FLAT, kx, ky, 14.0, 14.0, if on { 0x0C1013u32 } else if s.rec { tint } else { 0xFFFFFFu32 }, if on { 0.8 } else if s.rec { 0.9 } else { 0.12 }, [4.0, 0.0, 0.0, 0.0], 0u32)
+        o.say(PADS[k].1, kx, ky + 0.5, 14.0, 9.5, 3u8, if on { tint } else if s.rec { 0x0C1013u32 } else { 0xA4AEB3u32 }, 1u8)
+        if big { o.say(PADS[k].0, bx, by + tall - 18.0, bw, if bw < 47.0 { 10.5 } else { 12.0 }, 3u8, ink, 1u8) } else { o.say(PADS[k].0, bx + 22.0, by + tall * 0.5 - 7.5, bw - 26.0, 11.5, 3u8, ink, 0u8) }
+        o.hit(.Pad { i }, bx, by, bw, tall)
+    }
+}
+
+/// Whether the song itself holds this effect down right now.
+fn App.move_on(s: App, i: u32) -> bool {
+    if !s.playing || i > 7u32 { return false }
+    let (bar, at) = s.head()
+    let t = (bar * BAR).to_f32() + at
+    let p = PADS[i.to_u64()]
+    for m in s.song.moves { let a = (m.bar * BAR + m.at).to_f32(); if m.kind == p.2 && (m.amount > 0.0) == (p.3 > 0.0) && t >= a && t < a + m.len.to_f32() { return true } }
+    false
+}
+
+/// A channel's name, whether it is heard, and how loud it is.
+fn Scene.name_row(mut o: Scene, s: App, f: Frame, t: u32, y: f32) {
+    let ti = t.to_u64()
+    let h = f.cell_h
+    let tint = s.tint(ti)
+    let me = s.song.tracks[ti]
+    let level = s.levels[ti]
+    let on = t == s.tr
+    let hot = inside(s, GAP + 6.0, y, NAMES - 10.0, h)
+    // The row glows with its own sound.
+    o.put(K_FLAT, GAP + 8.0, y + 1.0, NAMES - 12.0, h - 2.0, tint, (if on { 0.2 } else if hot { 0.12 } else { 0.05 }) + level * 0.22, [5.0, 0.0, 0.0, 0.0], 0u32)
+    o.put(K_FLAT, GAP + 8.0, y + 1.0, 3.5, h - 2.0, tint, 1.0, [1.7, 0.0, 0.0, 0.0], 0u32)
+    let size: f32 = if h > 24.0 { 12.0 } else { 11.0 }
+    o.say(clip_to(me.name, size, 88.0), GAP + 17.0, y + h * 0.5 - size * 0.66, 94.0, size, if on { 3u8 } else { 1u8 }, if on || hot { INK } else { 0xC3CBCEu32 }, 0u8)
+    o.hit(.Pick { tr: t }, GAP + 6.0, y, 106.0, h)
+    let bh = std.num.min(h - 4.0, 18.0)
+    let by = y + (h - bh) * 0.5
+    for i in 0..2u32 {
+        let bx = GAP + 114.0 + i.to_f32() * 21.0
+        let lit = if i == 0u32 { me.mute } else { me.solo }
+        let act: Act = if i == 0u32 { .Mute { tr: t } } else { .Solo { tr: t } }
+        o.put(K_BUTTON, bx, by, 19.0, bh, if i == 0u32 { 0xFF6A48u32 } else { AMBER }, 1.0, [4.0, 0.0, 0.0, 0.0], (if lit { 1u32 } else { 0u32 }) | (if inside(s, bx, by, 19.0, bh) { 2u32 } else { 0u32 }))
+        o.say(if i == 0u32 { "M" } else { "S" }, bx, by + bh * 0.5 - 6.2, 19.0, 9.5, 3u8, if lit { 0x15191Cu32 } else { INK }, 1u8)
+        o.hit(act, bx, y, 21.0, h)
+    }
+    // Level, lying on its side.
+    let n: u32 = 6u32
+    for i in 0..n {
+        let sh = (h - 6.0) / n.to_f32()
+        let up = (i.to_f32() + 0.5) / n.to_f32()
+        o.put(K_FLAT, GAP + 158.0, y + h - 3.0 - (i.to_f32() + 1.0) * sh, 10.0, sh - 1.0, if i > 4u32 { 0xFF6A48u32 } else { tint }, if level > up { 1.0 } else { 0.13 }, [1.0, 0.0, 0.0, 0.0], 0u32)
+    }
+}
+
+/// The notes in the song view: tunes as they rise and fall within their channel, drums as tall as they are hit hard.
+fn Scene.cell_notes(mut o: Scene, s: App, f: Frame, cw: f32, from: u32, to: u32, first: u32, rows: u32) {
+    let n_tr = s.song.tracks.len()
+    let lo = Vec.filled<u32>(n_tr, 127u32)
+    let hi = Vec.filled<u32>(n_tr, 0u32)
+    let heard: Vec<bool> = []
+    for i in 0..n_tr { heard.push(s.song.audible(i)) }
+    for n in s.song.notes { let k = n.ch.to_u64(); lo[k] = std.num.min(lo[k], n.key); hi[k] = std.num.max(hi[k], n.key) }
+    let (hb, ht) = s.head()
+    let head = hb.to_f32() * 384.0 + ht
+    let thick = std.num.clamp(f.cell_h * 0.17, 3.0, 5.0)
+    for n in s.song.notes {
+        if n.ch < first || n.ch >= first + rows || n.bar >= to { continue }
+        let k = n.ch.to_u64()
+        let x = f.cells_x + (n.bar.to_f32() - s.left + n.at.to_f32() / 384.0) * cw + 1.0
+        let y = f.cells_y + (n.ch - first).to_f32() * f.cell_h
+        let tint = s.tint(k)
+        if n.key >= CLIP { o.wave(s, f, n, x, y, cw, tint, heard[k]); continue }
+        if n.bar < from { continue }
+        let w = std.num.max(std.num.min(n.len.to_f32() / 384.0 * cw - 0.8, cw * (1.0 - n.at.to_f32() / 384.0) - 1.0), 1.6)
+        let t = n.bar.to_f32() * 384.0 + n.at.to_f32()
+        let now = s.playing && head >= t && head < t + std.num.max(n.len.to_f32(), 36.0)
+        let a: f32 = if !heard[k] { 0.22 } else { 1.0 }
+        if s.song.tracks[k].drums() {
+            let nh = std.num.max((f.cell_h - 6.0) * (0.25 + n.vel * 0.75), 3.0)
+            o.span(f, K_SPARK, x, y + f.cell_h - 3.0 - nh, std.num.clamp(w, 1.8, 5.0), nh, tint, a, [1.4, n.vel, 0.0, 0.0], if now { 1u32 } else { 0u32 })
+        } else {
+            let span = std.num.max((hi[k] - lo[k]).to_f32(), 5.0)
+            let up = 1.0 - (n.key - lo[k]).to_f32() / span
+            o.span(f, K_SPARK, x, y + 3.0 + up * (f.cell_h - 6.0 - thick), std.num.max(w, 2.0), thick, tint, a, [1.6, n.vel, 0.0, 0.0], if now { 1u32 } else { 0u32 })
+        }
+    }
+}
+
+/// A recording in the song view, drawn as its sound.
+fn Scene.wave(mut o: Scene, s: App, f: Frame, n: Note, x: f32, y: f32, cw: f32, tint: u32, heard: bool) {
+    let w = s.song.clip_len(n.key).to_f32() / 384.0 * cw
+    if x + w < f.cells_x || x > f.cells_x + f.cells_w { return }
+    o.span(f, K_FLAT, x, y + 1.5, w, f.cell_h - 3.0, tint, if heard { 0.28 } else { 0.1 }, [4.0, 0.0, 0.0, 0.0], 0u32)
+    for q in s.waves {
+        if q.0 != n.key { continue }
+        let bars = std.num.clamp(w / 3.0, 1.0, 480.0).to_u64()
+        for i in 0..bars {
+            let bx = x + (i.to_f32() + 0.2) * w / bars.to_f32()
+            if bx < f.cells_x || bx > f.cells_x + f.cells_w { continue }
+            let top: f32 = 0.0
+            for k in i * 480 / bars..std.num.max((i + 1) * 480 / bars, i * 480 / bars + 1) { if k < 480 { top = std.num.max(top, q.1[k]) } }
+            let bh = std.num.max(top * (f.cell_h - 6.0), 1.2)
+            o.span(f, K_FLAT, bx, y + (f.cell_h - bh) * 0.5, std.num.max(w / bars.to_f32() * 0.62, 1.0), bh, tint, if heard { 1.0 } else { 0.3 }, [0.8, 0.0, 0.0, 0.0], 0u32)
+        }
+    }
+}
+
+/// Every effect that was played has a track of its own, under the channels.
+fn Scene.lane_rows(mut o: Scene, s: App, f: Frame, cw: f32) {
+    let all = s.lanes()
+    let h = f.fx_h
+    let edge = f.cells_x + f.cells_w
+    let (hb, ht) = s.head()
+    let head = hb.to_f32() + ht / 384.0
+    for r in 0..all.len() {
+        let k = all[r].to_u64()
+        let y = f.fx_y + r.to_f32() * h
+        let tint = PADS[k].4
+        let held = s.rec && s.pads[k]
+        let on = held || s.move_on(all[r])
+        o.put(K_FLAT, GAP + 8.0, y + 0.5, NAMES - 12.0, h - 1.5, tint, if on { 0.5 } else { 0.12 }, [4.0, 0.0, 0.0, 0.0], 0u32)
+        o.put(K_FLAT, GAP + 8.0, y + 0.5, 3.5, h - 1.5, tint, 1.0, [1.7, 0.0, 0.0, 0.0], 0u32)
+        let size: f32 = if h > 15.0 { 11.0 } else { 9.0 }
+        o.say(PADS[k].0, GAP + 17.0, y + h * 0.5 - size * 0.68, 90.0, size, 3u8, if on { INK } else { tint }, 0u8)
+        let dx = GAP + NAMES - 24.0
+        let hot = inside(s, dx, y, 18.0, h)
+        o.say("×", dx, y + h * 0.5 - size * 0.7, 18.0, size, 3u8, if hot { INK } else { DIM }, 1u8)
+        o.hit(.LaneDrop { i: all[r] }, dx, y, 18.0, h)
+        o.put(K_FLAT, f.cells_x, y + 0.5, f.cells_w, h - 1.5, tint, if s.rec { 0.1 } else { 0.055 }, [3.0, 0.0, 0.0, 0.0], 0u32)
+        for i in 0..s.song.moves.len() {
+            let m = s.song.moves[i]
+            if lane_of(m) != k { continue }
+            let x = f.cells_x + (m.bar.to_f32() + m.at.to_f32() / 384.0 - s.left) * cw
+            let w = std.num.max(m.len.to_f32() / 384.0 * cw, 3.0)
+            if x + w < f.cells_x || x > edge { continue }
+            let a = m.bar.to_f32() + m.at.to_f32() / 384.0
+            let now = s.playing && head >= a && head < a + m.len.to_f32() / 384.0
+            o.span(f, K_SPARK, x + 0.5, y + 1.5, w - 1.0, h - 3.5, tint, 1.0, [3.0, 0.8, 0.0, 0.0], if now { 1u32 } else { 0u32 })
+            let hx = std.num.max(x, f.cells_x)
+            o.hit(.Played { i: i.to_u32() }, hx - 1.0, y, std.num.min(x + w, edge) - hx + 2.0, h)
+        }
+        // It grows for as long as the pad is held.
+        if held {
+            let (b0, a0) = bar_of(s.starts, s.pad_from[k])
+            let from = b0.to_f32() + a0 / 384.0
+            let x = f.cells_x + (from - s.left) * cw
+            o.span(f, K_SPARK, x, y + 1.5, std.num.max((head - from) * cw, 3.0), h - 3.5, tint, 1.0, [3.0, 1.0, 0.0, 0.0], 1u32)
+        }
+    }
+}
+
+/// The note editor of a channel that plays recordings shows the sound itself.
+fn Scene.tape_view(mut o: Scene, s: App, f: Frame) {
+    let h = f.roll_row * ROWS.to_f32()
+    o.put(K_FLAT, f.roll_x, f.in_y, f.roll_w, h, 0x080C0Eu32, 0.8, [8.0, 0.0, 0.0, 0.0], 0u32)
+    let id: u32 = 0u32
+    let at: u32 = 0u32
+    for n in s.song.notes { if n.ch == s.tr && (id == 0u32 || (n.bar <= s.sel_from && n.bar >= at)) { id = n.key; at = n.bar } }
+    let tint = s.tint(s.tr.to_u64())
+    let name = "No recording here"
+    for c in s.song.clips { if c.id == id { name = "${c.name}, ${std.f32.round(c.secs * 10.0) / 10.0} seconds from bar ${at + 1u32}" } }
+    for q in s.waves {
+        if q.0 != id { continue }
+        let step = (f.roll_w - 20.0) / 240.0
+        for i in 0..240u64 { let bh = std.num.max(std.num.max(q.1[i * 2], q.1[i * 2 + 1]) * (h - 60.0), 2.0); o.put(K_FLAT, f.roll_x + 10.0 + i.to_f32() * step, f.in_y + 20.0 + (h - bh) * 0.5, std.num.max(step * 0.62, 1.0), bh, tint, 0.95, [1.0, 0.0, 0.0, 0.0], 0u32) }
+    }
+    o.say(name, f.roll_x + 14.0, f.in_y + 8.0, f.roll_w - 28.0, 13.0, 3u8, INK, 0u8)
+}

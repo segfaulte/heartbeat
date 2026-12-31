@@ -1,0 +1,234 @@
+/// The electronic instruments: stacked saws, gliding basses, growls, two-operator FM, drum-machine
+/// bells and the sweeps that lead into a drop. Each works on one voice for one sample.
+namespace seahawk.dsp
+
+pub const K_SUPER: u32 = 17u32
+pub const K_MONO: u32 = 18u32
+pub const K_GROWL: u32 = 19u32
+pub const K_FM: u32 = 20u32
+pub const K_BOX: u32 = 21u32
+pub const K_SWEEP: u32 = 22u32
+/// Recorded sound (see punch.blood).
+pub const K_CLIP: u32 = 23u32
+pub const KINDS: u32 = 24u32
+
+pub fn is_electro(kind: u32) -> bool { kind >= K_SUPER && kind < K_CLIP }
+
+/// A two-pole filter in two cells of memory: (band, low).
+@inline
+fn pole(mut a: f32, mut b: f32, x: f32, g: f32, k: f32) -> (f32, f32) {
+    let y = (a + g * (x - b)) / (1.0 + g * (g + k))
+    let l = b + g * y
+    a = 2.0 * y - a
+    b = 2.0 * l - b
+    (y, l)
+}
+
+@inline
+fn step_for(hz: f32) -> f32 { std.f32.tan(3.14159265 * clamp(hz, 25.0, 15000.0) / SR) }
+
+@inline
+fn saw(ph: f32, dt: f32) -> f32 { 2.0 * ph - 1.0 - blep(ph, dt) }
+
+@inline
+fn sine(ph: f32) -> f32 { std.f32.sin(ph * 6.2831853) }
+
+/// Seven detuned saws across the stereo field, with a moving pulse an octave below.
+/// Knobs: weight, spread, cutoff, reso, sweep, attack, release, bend.
+@inline
+fn stack(mut v: Voice, c: Chan, mut fx: [f32], m: u64) -> (f32, f32) {
+    if v.age >= v.gate { v.rel = 1u32 }
+    if v.rel == 0u32 {
+        v.env += (1.02 - v.env) * (3.9 / ((0.002 + c.p5 * c.p5 * 1.5) * SR))
+        if v.env > 1.0 { v.env = 1.0 }
+    } else { v.env = v.env * fall(0.04 + c.p6 * c.p6 * 3.0) }
+    v.fenv = v.fenv * fall(0.08 + c.p6 * 1.4)
+    let t = v.age / SR
+    // A bent note swoops up into its pitch.
+    let bend = if c.p7 > 0.01 { std.f32.exp2(-1.0 * c.p7 * std.f32.exp(-t * (16.0 - c.p7 * 9.0))) } else { 1.0 }
+    let d = v.hz * bend / SR
+    let off: [f32; 7] = [-0.11, -0.063, -0.0195, 0.0, 0.0199, 0.0622, 0.1075]
+    let side: [f32; 7] = [0.95, 0.2, 0.7, 0.5, 0.3, 0.8, 0.05]
+    let much = c.p1 * c.p1 * 0.5
+    let l: f32 = 0.0
+    let r: f32 = 0.0
+    for i in 0..7u64 {
+        let s = d * (1.0 + off[i] * much)
+        fx[m + i] = wrap1(fx[m + i] + s)
+        let x = saw(fx[m + i], s) * (if i == 3 { 0.75 } else { 0.42 })
+        l += x * side[i]
+        r += x * (1.0 - side[i])
+    }
+    if c.p0 > 0.01 {
+        v.pos = wrap1(v.pos + 0.7 / SR)
+        let wide = 0.5 + 0.28 * sine(v.pos)
+        let h = d * 0.5
+        fx[m + 7] = wrap1(fx[m + 7] + h)
+        let p = fx[m + 7]
+        let q = if p + wide >= 1.0 { p + wide - 1.0 } else { p + wide }
+        let x = (saw(p, h) - saw(q, h)) * 0.42 * c.p0
+        l += x
+        r += x
+    }
+    let oct = c.p2 * 9.0 + c.p4 * 4.5 * v.fenv * (0.4 + 0.6 * v.vel) + (v.key - 60.0) / 40.0
+    let g = step_for(35.0 * std.f32.exp2(oct))
+    let k = 1.7 - c.p3 * 1.5
+    let (_, a) = pole(mut v.z0, mut v.z1, l, g, k)
+    let (_, b) = pole(mut v.z2, mut v.z3, r, g, k)
+    let amp = v.env * v.vel * 0.52
+    if v.rel == 1u32 && v.env < 0.0004 { v.live = 0u32 }
+    (a * amp, b * amp)
+}
+
+/// One gliding oscillator with drive: acid lines, sliding 808s, whistles and buzzing leads.
+/// Knobs: shape, glide, cutoff, reso, sweep, decay, drive, sub.
+@inline
+fn mono(mut v: Voice, c: Chan, mut fx: [f32], m: u64) -> f32 {
+    if v.age >= v.gate { v.rel = 1u32 }
+    if v.rel == 0u32 {
+        v.env += (1.02 - v.env) * 0.02
+        if v.env > 1.0 { v.env = 1.0 }
+    } else { v.env = v.env * fall(0.05 + c.p5 * 0.12) }
+    // `ph3` runs from the last note's pitch to this one's.
+    let slow = (1.0 - c.p1) * (1.0 - c.p1)
+    v.ph3 += (1.0 - v.ph3) * (0.00012 + slow * 0.004)
+    let t = v.age / SR
+    let late = clamp((t - 0.25) * 3.0, 0.0, 1.0) * c.p1 * c.p1
+    v.pos = wrap1(v.pos + 5.4 / SR)
+    let punch = if c.p0 < 0.1 { 1.0 + 1.6 * std.f32.exp(-t * 85.0) * (1.0 - c.p1) } else { 1.0 }
+    let d = std.num.min(v.hz * v.ph3 * punch * (1.0 + late * 0.009 * sine(v.pos)) / SR, 0.45)
+    v.ph0 = wrap1(v.ph0 + d)
+    v.ph1 = wrap1(v.ph1 + d * 0.5)
+    v.fenv = v.fenv * fall(0.07 + c.p5 * c.p5 * 1.6)
+    if c.p5 < 0.96 { fx[m] = fx[m] * fall(0.25 + c.p5 * c.p5 * 7.0) }
+    let x = osc(v.ph0, d, c.p0) + sine(v.ph1) * c.p7
+    let oct = c.p2 * 9.0 + c.p4 * 5.0 * v.fenv * (0.25 + 0.9 * v.vel) + (v.key - 60.0) / 48.0
+    let g = step_for(35.0 * std.f32.exp2(oct))
+    let k = 1.9 - c.p3 * 1.82
+    let (_, y) = pole(mut v.z0, mut v.z1, soft(x * (1.0 + c.p6)), g, k)
+    let push = 1.0 + c.p6 * c.p6 * 14.0
+    // Drive keeps its loudness, so turning it up changes the colour and not the mix.
+    let out = soft(y * push) * (0.62 / (0.62 + 0.38 * std.num.min(push * 0.35, 1.0)))
+    if v.rel == 1u32 && v.env < 0.0004 || fx[m] < 0.0004 { v.live = 0u32 }
+    out * v.env * fx[m] * v.vel * 0.85
+}
+
+/// A bass whose filter and mouth move in time with the song. `eighth` is how much of an eighth note one sample takes.
+/// Knobs: shape, vowel, cutoff, reso, wobble, rate, drive, sub.
+@inline
+fn growl(mut v: Voice, c: Chan, mut fx: [f32], m: u64, eighth: f32) -> f32 {
+    if v.age >= v.gate { v.rel = 1u32 }
+    if v.rel == 0u32 {
+        v.env += (1.02 - v.env) * 0.015
+        if v.env > 1.0 { v.env = 1.0 }
+    } else { v.env = v.env * fall(0.07) }
+    v.ph3 += (1.0 - v.ph3) * 0.0012
+    let rates: [f32; 8] = [0.125, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0]
+    fx[m] = wrap1(fx[m] + eighth * rates[clamp(c.p5 * 7.99, 0.0, 7.0).to_u64()])
+    let open = 0.5 + 0.5 * std.f32.cos(fx[m] * 6.2831853)
+    let now = 1.0 - c.p4 * (1.0 - open)
+    let d = std.num.min(v.hz * v.ph3 / SR, 0.2)
+    v.ph0 = wrap1(v.ph0 + d * 1.004)
+    v.ph1 = wrap1(v.ph1 + d * 0.996)
+    v.ph2 = wrap1(v.ph2 + d * (if v.key > 40.0 { 0.5 } else { 1.0 }))
+    // The upper partner is bent by the lower one, more so as the mouth opens.
+    let w = v.ph1 + 0.16 * c.p6 * now * sine(v.ph0 * 2.0)
+    let q = w - std.f32.floor(w)
+    let x = osc(v.ph0, d, c.p0) * 0.6 + osc(q, d, c.p0) * 0.6
+    let g = step_for(45.0 * std.f32.exp2(c.p2 * 8.4 * (1.0 - c.p4 * 0.72 * (1.0 - open)) + (v.key - 48.0) / 48.0))
+    let (_, low) = pole(mut v.z0, mut v.z1, x, g, 1.8 - c.p3 * 1.55)
+    let y = low
+    if c.p1 > 0.02 {
+        let t = c.p1 * 2.0 * now
+        let f1 = if t < 1.0 { 300.0 + 440.0 * t } else { 740.0 - 420.0 * (t - 1.0) }
+        let f2 = if t < 1.0 { 780.0 + 420.0 * t } else { 1200.0 + 1250.0 * (t - 1.0) }
+        let (a, _) = pole(mut v.z2, mut v.z3, x, 3.14159265 * f1 / SR, 0.2)
+        let (b, _) = filt(mut fx, m + 1, x, 3.14159265 * f2 / SR, 0.13)
+        y = low * (1.0 - c.p1 * 0.4) + (a * 0.34 + b * 0.3) * std.num.min(c.p1 * 2.0, 1.0)
+    }
+    let out = soft(y * (1.0 + c.p6 * c.p6 * 9.0)) * (1.0 - c.p6 * 0.3) + sine(v.ph2) * c.p7 * 0.75
+    if v.rel == 1u32 && v.env < 0.0004 { v.live = 0u32 }
+    out * v.env * v.vel * 0.5
+}
+
+/// A sine bent by another sine, the sound of eighties keyboards and a good many club basses.
+/// Knobs: ratio, depth, bite, feedback, attack, decay, tine, width.
+@inline
+fn fm(mut v: Voice, c: Chan, mut fx: [f32], m: u64) -> (f32, f32) {
+    if v.age >= v.gate { v.rel = 1u32 }
+    if v.rel == 0u32 {
+        v.env += (1.02 - v.env) * (3.9 / ((0.0015 + c.p4 * c.p4) * SR))
+        if v.env > 1.0 { v.env = 1.0 }
+    } else { v.env = v.env * fall(0.06 + c.p5 * 0.4) }
+    if c.p5 < 0.96 { fx[m] = fx[m] * fall((0.1 + c.p5 * c.p5 * 8.0) * std.f32.exp2((60.0 - v.key) / 40.0)) }
+    if c.p2 < 0.96 { v.fenv = v.fenv * fall(0.025 + c.p2 * c.p2 * 3.0) }
+    let ratios: [f32; 8] = [0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 7.0, 1.414]
+    let d = std.num.min(v.hz / SR, 0.2)
+    let off = c.p7 * c.p7 * 0.006
+    v.ph0 = wrap1(v.ph0 + d * (1.0 + off))
+    v.ph1 = v.ph1 + d * ratios[clamp(c.p0 * 7.99, 0.0, 7.0).to_u64()]
+    v.ph1 = v.ph1 - std.f32.floor(v.ph1)
+    v.ph2 = wrap1(v.ph2 + d * (1.0 - off))
+    let calm = std.num.min(900.0 / v.hz, 1.0)
+    let bend = sine(v.ph1 + v.z0 * c.p3 * 0.22)
+    v.z0 = (v.z0 + bend) * 0.5
+    let push = bend * c.p1 * c.p1 * 1.3 * v.fenv * (0.3 + 0.7 * v.vel) * calm
+    let tine: f32 = 0.0
+    if c.p6 > 0.01 {
+        fx[m + 1] = fx[m + 1] + std.num.min(d * 14.0, 0.45)
+        fx[m + 1] = fx[m + 1] - std.f32.floor(fx[m + 1])
+        tine = sine(fx[m + 1]) * std.f32.exp(-v.age / SR * 14.0) * c.p6 * 0.3
+    }
+    let amp = v.env * fx[m] * v.vel * 0.46
+    if v.rel == 1u32 && v.env < 0.0004 || fx[m] < 0.0004 { v.live = 0u32 }
+    ((sine(v.ph0 + push) + tine) * amp, (sine(v.ph2 + push) + tine) * amp)
+}
+
+/// Drum-machine bells and electronic toms: two clashing squares, or a sine that dives.
+/// Knobs: tune, decay, tone, dive, noise, drive.
+@inline
+fn tick(mut v: Voice, c: Chan) -> f32 {
+    let t = v.age / SR
+    let tune = std.f32.exp2((v.key - 60.0) / 12.0 + (c.p0 - 0.5) * 2.0)
+    let dive = 1.0 + c.p3 * 5.0 * std.f32.exp(-t * (26.0 - c.p1 * 18.0))
+    let d = std.num.min(540.0 * tune * dive / SR, 0.3)
+    v.ph0 = wrap1(v.ph0 + d)
+    v.ph1 = wrap1(v.ph1 + std.num.min(d * 1.481, 0.45))
+    let square = ((if v.ph0 < 0.5 { 1.0 } else { -1.0 }) + (if v.ph1 < 0.5 { 1.0 } else { -1.0 })) * 0.5
+    let x = sine(v.ph0) * (1.0 - c.p2) + square * c.p2 + rnd(mut v.seed) * c.p4 * 0.6
+    let (band, low) = pole(mut v.z0, mut v.z1, x, step_for(1500.0 * tune), 0.9)
+    v.env = v.env * fall(0.05 + c.p1 * 1.1)
+    // A bell starts with a hard tap before it settles into its ring.
+    let amp = v.env * (0.55 + 0.45 * std.f32.exp(-t * 60.0))
+    soft((band * c.p2 + low * (1.0 - c.p2 * 0.6)) * amp * (1.0 + c.p5 * 4.0))
+}
+
+/// Noise and tone that travel over the length of the note: risers up, downlifters down.
+/// Knobs: rise, tone, reso, pitch, flutter, width, release, drive.
+@inline
+fn sweep(mut v: Voice, c: Chan) -> (f32, f32) {
+    if v.age >= v.gate { v.rel = 1u32 }
+    if v.rel == 1u32 { v.env = v.env * fall(0.03 + c.p6 * c.p6 * 4.0) } else { v.env = 1.0 }
+    let way = std.num.min(v.age / std.num.max(v.gate, 1.0), 1.0)
+    let up = c.p0 >= 0.5
+    let u = if up { way } else { 1.0 - way }
+    let size = if up { 0.08 + 0.92 * u * u } else { u * std.f32.sqrt(u) }
+    let g = step_for(180.0 * std.f32.exp2(u * (2.6 + c.p1 * 4.0)))
+    let k = 1.5 - c.p2 * 1.25
+    let n = rnd(mut v.seed)
+    let o = rnd(mut v.seed)
+    let d = std.num.min(v.hz * std.f32.exp2(u * 2.0) / SR, 0.2)
+    v.ph0 = wrap1(v.ph0 + d)
+    v.ph1 = wrap1(v.ph1 + d * 1.008)
+    let tone = (saw(v.ph0, d) + saw(v.ph1, d)) * 0.5 * c.p3
+    let hush = 0.62 * (1.0 - c.p3 * 0.7)
+    let (a, al) = pole(mut v.z0, mut v.z1, n * hush + tone, g, k)
+    let (b, bl) = pole(mut v.z2, mut v.z3, (n + (o - n) * c.p5) * hush + tone, g, k)
+    // The flutter speeds up on the way to the top.
+    v.ph2 = wrap1(v.ph2 + (3.0 + u * u * 26.0) / SR)
+    let shake = 1.0 - c.p4 * (0.5 + 0.5 * sine(v.ph2))
+    let amp = size * v.env * v.vel * shake
+    let push = 1.0 + c.p7 * 4.0
+    if v.rel == 1u32 && v.env < 0.0004 { v.live = 0u32 }
+    (soft((a * 0.8 + al * 0.45) * push) * amp * 0.8, soft((b * 0.8 + bl * 0.45) * push) * amp * 0.8)
+}

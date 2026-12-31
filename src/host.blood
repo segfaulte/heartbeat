@@ -1,0 +1,50 @@
+/// The C side of Seahawk (native/*.c, native/gfx.m).
+namespace seahawk
+
+pub extern service Mac {
+    fn audio_open() -> u32 = "sh_audio_open"
+    fn audio_close() = "sh_audio_close"
+    fn song(ev: [seahawk.dsp.Ev], ch: [seahawk.dsp.Chan], fx: [seahawk.dsp.Stage], set: seahawk.dsp.Clock, play_seq: u32) = "sh_song"
+    fn note(e: seahawk.dsp.Ev) = "sh_note"
+    /// Keeps the engine running but sends silence to the speakers.
+    fn quiet() = "sh_quiet"
+    fn tick() -> f64 = "sh_tick"
+    fn playing() -> u32 = "sh_playing"
+    fn load_ppm() -> u32 = "sh_load_ppm"
+    fn meter(i: u32) -> f32 = "sh_meter"
+    fn export(@ptr path: [u8], ev: [seahawk.dsp.Ev], ch: [seahawk.dsp.Chan], fx: [seahawk.dsp.Stage], set: seahawk.dsp.Clock, ticks: u32, secs: f64) -> u32 = "sh_export"
+    fn export_state() -> u32 = "sh_export_state"
+    fn frame(inst: [Inst], w: f32, h: f32, scale: f32, time: f32, beat: f32, level: f32, mood: [f32]) -> u64 = "sh_gfx_frame"
+    fn job_start(args: [u8], @ptr input: [u8], @ptr output: [u8], @ptr dir: [u8]) -> u32 = "sh_job_start"
+    fn job_poll(id: u32) -> u32 = "sh_job_poll"
+    fn job_stop(id: u32) = "sh_job_stop"
+    fn pick(save: u32, @ptr name: [u8], @ptr dir: [u8], mut out: [u8]) -> u32 = "sh_pick"
+    /// Recorded sound by number: add, measure, draw, and keep it as 16-bit samples.
+    fn bank_len(id: u32) -> u32 = "sh_bank_len"
+    fn bank_wave(id: u32, mut out: [f32]) = "sh_bank_wave"
+    fn bank_bytes(id: u32, mut out: [u8]) -> u32 = "sh_bank_bytes"
+    fn bank_read(id: u32, bytes: [u8]) -> u32 = "sh_bank_read"
+    fn bank_save(id: u32, @ptr path: [u8]) -> u32 = "sh_bank_save"
+    fn bank_load(id: u32, @ptr path: [u8]) -> u32 = "sh_bank_load"
+    /// Playing the pads with keys: on or off, and the next key that went down (1 to 16) or up (17 to 32), or 0.
+    fn keys(on: u32) = "sh_keys"
+    fn key_next() -> u32 = "sh_key_next"
+    fn set_path(@ptr path: [u8]) = "sh_set_path"
+}
+
+/// `s` with the NUL that C expects.
+pub fn cstr(s: str) -> Vec<u8> {
+    let v = std.bytes.of_str(s)
+    v.push(0u8)
+    v
+}
+
+/// Joins arguments the way `job_start` reads them: each one followed by a NUL.
+pub fn argv(args: [str]) -> Vec<u8> {
+    let v: Vec<u8> = []
+    for a in args {
+        for b in std.bytes.of_str(a) { v.push(b) }
+        v.push(0u8)
+    }
+    v
+}

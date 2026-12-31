@@ -1,0 +1,264 @@
+/// Going back to the steps a song was made with. What it started from stays with the song, so the same
+/// windows open again, show what is chosen now, and change only that. Edits made by hand stay.
+namespace seahawk
+
+@derive(std.Json, Eq)
+pub struct Start {
+    /// What was asked for, what the agent said about its hooks and leads, and those themselves.
+    pub wish: str = ""
+    pub said: str = ""
+    pub bars: u32 = 4u32
+    pub hooks: Vec<Idea> = []
+    pub leads: Vec<Idea> = []
+    /// The names of the picked ones, and of the arrangement.
+    pub hook: str = ""
+    pub lead: str = ""
+    pub form: str = ""
+    /// The key and scale the hooks and leads are written in.
+    pub root: u32 = 0u32
+    pub scale: u32 = 0u32
+}
+
+/// Keeps with the song what it was made from. `move`d ideas are the ones that were on offer.
+pub fn App.remember(mut s: App) {
+    if !s.ideas.on || !s.ideas.fresh { return }
+    let wish = if s.song.start.is_empty() { "" } else { s.song.start[0].wish.clone() }
+    if !s.ideas.again { for t in s.talk { if t.me && wish.len() == 0 { wish = short(t.text, 200) } } }
+    let old = if s.song.start.is_empty() { "" } else { s.song.start[0].form.clone() }
+    let all = s.forms()
+    let form = if s.ideas.again || s.ideas.step < 3u32 || s.ideas.form.to_u64() >= all.len() { old } else { all[s.ideas.form.to_u64()].name.clone() }
+    let plain = if s.ideas.again { (s.ideas.root, s.ideas.scale) } else if s.ideas.base.is_empty() { (s.song.root, s.song.scale) } else { (s.ideas.base[0].root, s.ideas.base[0].scale) }
+    let hook = if s.lit(false) is .Some(i) { s.ideas.hooks[i].name.clone() } else { "" }
+    let lead = if s.lit(true) is .Some(i) { s.ideas.leads[i].name.clone() } else { "" }
+    s.song.start = [Start { wish, said: s.ideas.said.clone(), bars: s.ideas.bars, hooks: s.ideas.hooks.clone(), leads: s.ideas.leads.clone(), hook, lead, form, root: plain.0, scale: plain.1 }]
+}
+
+/// The tune of a channel as an idea: the four bars where it plays most.
+fn Song.idea_of(s: Song, ch: u32) -> Option<Idea> {
+    let used = s.used().to_u64()
+    let count = Vec.filled<u32>(used + 4, 0u32)
+    for n in s.notes { if n.ch == ch { count[n.bar.to_u64()] += 1u32 } }
+    let best: u64 = 0
+    let most: u32 = 0u32
+    let b: u64 = 0
+    while b < used { let sum = count[b] + count[b + 1] + count[b + 2] + count[b + 3]; if sum > most && count[b] > 0u32 { most = sum; best = b }; b += 4 }
+    if most == 0u32 { return .None }
+    let notes: Vec<Note> = []
+    for n in s.notes { if n.ch == ch && n.bar.to_u64() >= best && n.bar.to_u64() < best + 4 { notes.push(Note { bar: n.bar - best.to_u32(), ch: 0u32, ..n }) } }
+    let t = s.tracks[ch.to_u64()]
+    .Some(Idea { name: t.name.clone(), why: "What plays in the song now, as in bars ${best + 1} to ${best + 4}.", sound: t.preset.clone(), vol: t.vol, notes: move notes })
+}
+
+/// The start of a song that has none on record, read from its own channels.
+pub fn Song.begin(s: Song) -> Start {
+    let count = Vec.filled<u32>(s.tracks.len(), 0u32)
+    // Moments with a note rather than notes, so that a tune wins over chords that are held.
+    let last = Vec.filled<u32>(s.tracks.len(), 4000000u32)
+    let notes = s.notes.clone()
+    notes.sort_by { (a: Note, b: Note) -> Ordering => (a.bar * BAR + a.at).cmp(b.bar * BAR + b.at) }
+    for n in notes { let c = n.ch.to_u64(); let t = n.bar * BAR + n.at; if last[c] != t { count[c] += 1u32; last[c] = t } }
+    let pick: [Option<u32>; 2] = [.None, .None]
+    for lead in 0..2u64 {
+        let most: u32 = 0u32
+        for i in 0..s.tracks.len() {
+            let p = s.tracks[i].part
+            let suits = if lead == 1 { p == LEAD } else { p == COMP || p == ARP }
+            if suits && !s.tracks[i].drums() && count[i] > most { most = count[i]; pick[lead] = .Some(i.to_u32()) }
+        }
+    }
+    let out = Start { root: s.root, scale: s.scale }
+    if pick[0] is .Some(c) { if s.idea_of(c) is .Some(i) { out.hook = i.name.clone(); out.hooks.push(move i) } }
+    if pick[1] is .Some(c) { if s.idea_of(c) is .Some(i) { out.lead = i.name.clone(); out.leads.push(move i) } }
+    out
+}
+
+/// Moves tunes from one key and scale to another.
+fn moved_ideas(list: Vec<Idea>, root: u32, scale: u32, to: Song) -> Vec<Idea> {
+    let out: Vec<Idea> = []
+    for i in list {
+        let bed = Song.fresh()
+        bed.root = root
+        bed.scale = scale
+        let ch = bed.add_track(sound("Festival lead"), "x") ?? 0u32
+        bed.notes.clear()
+        for n in i.notes { bed.notes.push(Note { ch, ..n }) }
+        bed.to_key(to.root)
+        if scale != to.scale { bed.to_scale(to.scale) }
+        let notes: Vec<Note> = []
+        for n in bed.notes { notes.push(Note { ch: 0u32, ..n }) }
+        out.push(Idea { notes: move notes, ..i.clone() })
+    }
+    out
+}
+
+/// Keeps the hooks and leads on offer in the key of the song.
+fn App.tune_ideas(mut s: App) {
+    if !s.ideas.again || (s.ideas.root == s.song.root && s.ideas.scale == s.song.scale) { return }
+    s.ideas.hooks = moved_ideas(s.ideas.hooks, s.ideas.root, s.ideas.scale, s.song)
+    s.ideas.leads = moved_ideas(s.ideas.leads, s.ideas.root, s.ideas.scale, s.song)
+    s.ideas.root = s.song.root
+    s.ideas.scale = s.song.scale
+}
+
+/// Opens the steps again for the song that is there.
+pub fn App.wizard(mut s: App) needs { Mac, std.sys.Fs } {
+    if s.song.used() == 0u32 { s.starting = true; s.more = ""; s.focus = 6u32; return }
+    if s.ideas.on && s.ideas.fresh { s.act(.IdeaOpen); return }
+    let own = s.song.begin()
+    let b = if s.song.start.is_empty() { own.clone() } else { s.song.start[0].clone() }
+    // A hook that was renamed or taken out since is read from the song again.
+    if s.song.named(b.hook).is_none() || s.song.named(b.lead).is_none() {
+        b.hooks = moved_ideas(b.hooks, b.root, b.scale, s.song)
+        b.leads = moved_ideas(b.leads, b.root, b.scale, s.song)
+        b.root = own.root
+        b.scale = own.scale
+        if s.song.named(b.hook).is_none() && !own.hooks.is_empty() { b.hooks = put_first(own.hooks[0], b.hooks) }
+        if s.song.named(b.lead).is_none() && !own.leads.is_empty() { b.leads = put_first(own.leads[0], b.leads) }
+    }
+    s.ideas = Ideas { on: true, fresh: true, again: true, bars: b.bars, said: "", hooks: b.hooks.clone(), leads: b.leads.clone(), step: 2u32, root: b.root, scale: b.scale }
+    s.tune_ideas()
+    let all = s.forms()
+    s.ideas.form = 99u32
+    for i in 0..all.len() { if all[i].name == b.form { s.ideas.form = i.to_u32() } }
+    s.rebase()
+    s.alone = 0u32
+    s.starting = false
+    s.picking = true
+    s.setup = false
+    s.theming = false
+    s.pop.on = false
+    s.more = ""
+    s.whole = true
+    s.stale = true
+}
+
+fn put_first(i: Idea, list: Vec<Idea>) -> Vec<Idea> {
+    let out = [i.clone()]
+    for q in list { if q.name != i.name && out.len() < 4 { out.push(q.clone()) } }
+    out
+}
+
+/// Out of the steps again, with every change that was made.
+pub fn App.wizard_close(mut s: App) {
+    if !s.ideas.again { return }
+    s.remember()
+    s.ideas = Ideas {}
+    s.trial = []
+    s.starting = false
+    s.whole = true
+    s.stale = true
+    s.unsaved_ns = std.perf.now_ns()
+    s.note("Back in your song", false)
+}
+
+/// Whether a hook or lead was picked that is not in the song yet.
+pub fn App.wants_swap(s: App) -> bool { s.ideas.again && (s.ideas.want_hook.len() > 0 || s.ideas.want_lead.len() > 0) }
+
+/// Picks another hook or lead to hear before it goes in the song.
+pub fn App.try_idea(mut s: App, lead: bool, i: u64) {
+    s.tune_ideas()
+    let all = s.ideas.list(lead)
+    if i >= all.len() { return }
+    let name = if s.song.named(all[i].name).is_some() { "" } else { all[i].name.clone() }
+    if lead { s.ideas.want_lead = name } else { s.ideas.want_hook = name }
+    if s.alone == (if lead { 1u32 } else { 2u32 }) { s.alone = 0u32 }
+    let bed = s.song.clone()
+    bed.notes.clear()
+    bed.moves.clear()
+    bed.feels.clear()
+    for kind in [false, true] {
+        let .Some(k) = s.lit(kind) else { continue }
+        let idea = s.ideas.list(kind)[k].clone()
+        let ch = match bed.named(idea.name) {
+            .Some(c) => c.to_u32()
+            .None => { let .Some(c) = bed.add_track(find_sound(idea.sound) ?? sound("Festival lead"), idea.name) else { continue }; c }
+        }
+        bed.tracks[ch.to_u64()].mute = false
+        bed.tracks[ch.to_u64()].solo = true
+        bed.tracks[ch.to_u64()].vol = idea.level(bed.bpm, s.ideas.bars)
+        for n in idea.notes { if n.bar < s.ideas.bars { bed.notes.push(Note { ch, ..n }) } }
+    }
+    s.trial = [move bed]
+    s.whole = false
+    s.anchor = 0u32
+    s.select(0u32, s.ideas.bars - 1u32)
+    s.playing = true
+    s.play_seq += 1u32
+    s.stale = true
+}
+
+/// Puts another tune wherever the old one plays, bar for bar, as loud there as the old one was.
+pub fn Song.swap_idea(mut s: Song, ch: u32, i: Idea, bars: u32) {
+    let c = ch.to_u64()
+    let used = s.used().to_u64()
+    let loud = Vec.filled<f32>(used + 1, 0.0)
+    let count = Vec.filled<f32>(used + 1, 0.0)
+    let all: f32 = 0.0
+    let n_all: f32 = 0.0
+    let kept: Vec<Note> = []
+    for n in s.notes { if n.ch == ch { loud[n.bar.to_u64()] += n.vel; count[n.bar.to_u64()] += 1.0; all += n.vel; n_all += 1.0 } else { kept.push(n) } }
+    if n_all == 0.0 { return }
+    let from: u64 = 0
+    for b in 0..used {
+        // A bar without a note in the middle of a phrase does not start it over.
+        if count[b] == 0.0 { if b >= 1 && count[b - 1] == 0.0 || b + 1 >= used || count[b + 1] == 0.0 { from = b + 1 }; continue }
+        let gain = std.num.clamp(loud[b] / count[b] / (all / n_all), 0.4, 1.15)
+        for n in i.notes { if n.bar == ((b - from) % bars.to_u64()).to_u32() && kept.len() < MAX_NOTES { kept.push(Note { bar: b.to_u32(), ch, vel: std.num.clamp(n.vel * gain, 0.05, 1.0), ..n }) } }
+    }
+    s.notes = move kept
+    if find_sound(i.sound) is .Some(p) { let vol = s.tracks[c].vol; s.tracks[c].wear(p); s.tracks[c].vol = vol }
+    s.tracks[c].name = i.name.clone()
+}
+
+/// Works the picked hook and lead into the whole song, and has the agent bring along what followed the old ones.
+pub fn App.swap_in(mut s: App) needs { Mac, std.sys.Fs } {
+    if !s.wants_swap() || s.ai_job != 0u32 { return }
+    s.tune_ideas()
+    s.mark()
+    let words = ""
+    for lead in [false, true] {
+        let want = if lead { s.ideas.want_lead.clone() } else { s.ideas.want_hook.clone() }
+        if want.len() == 0 { continue }
+        let all = s.ideas.list(lead)
+        let old: Option<u64> = .None
+        for i in all { if s.song.named(i.name) is .Some(c) { old = .Some(c) } }
+        for i in all {
+            if i.name != want { continue }
+            if old is .Some(c) {
+                let was = s.song.tracks[c].name.clone()
+                s.song.swap_idea(c.to_u32(), i, s.ideas.bars)
+                words.push("Channel $c was the ${if lead { "lead" } else { "hook" }} \"$was\" and is now \"$want\", already written in. ")
+            } else if s.song.add_track(find_sound(i.sound) ?? sound("Festival lead"), want) is .Some(c) {
+                // There was none: it plays where the song is strong.
+                let p = s.song.power()
+                for b in 0..p.len() { if p[b] > 0.7 { for n in i.notes { if n.bar.to_u64() == b % s.ideas.bars.to_u64() && s.song.notes.len() < MAX_NOTES { s.song.notes.push(Note { bar: b.to_u32(), ch: c, ..n }) } } } }
+                s.song.tracks[c.to_u64()].vol = i.vol
+                words.push("Channel $c, \"$want\", is a new ${if lead { "lead" } else { "hook" }}, written into the strong bars. ")
+            }
+        }
+    }
+    s.ideas.want_hook = ""
+    s.ideas.want_lead = ""
+    s.trial = []
+    s.whole = true
+    s.playing = false
+    s.play_seq += 1u32
+    s.changed()
+    s.wizard_close()
+    let _ = s.ask_ai("${words}Leave those channels as they are. Where another channel doubled, echoed or answered the old tune, make it do the same with the new one, and fix chords or bass notes that clash with it. Change nothing else.", Scope { shown: "Use the new hook or lead throughout the song", offer: PICK_NONE })
+    s.note("It plays everywhere now. The agent is fitting the other parts to it.", false)
+}
+
+/// Another kind of song: everything around the tune is written anew.
+pub fn App.other_kind(mut s: App, wish: str) needs { Mac, std.sys.Fs } {
+    let w = wish.trim()
+    if w.len() == 0 { s.note("Say what kind of song it should become", false); s.focus = 6u32; return }
+    let name = clip_to(w, 13.0, 260.0)
+    if !s.ask_ai(style_wish("Turn the song into this kind of song: $w"), Scope { shown: "Change the kind of song: $w", offer: PICK_NONE }) { return }
+    s.remember()
+    if !s.song.start.is_empty() { s.song.start[0].wish = short(w, 200) }
+    s.starting = false
+    s.more = ""
+    s.lock = "Turning your song into $name"
+    s.note("Rewriting the song", false)
+}

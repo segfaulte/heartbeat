@@ -1,0 +1,6 @@
+.toolchain/
+build/
+.blood/
+*.dSYM
+.DS_Store
+songs/

@@ -1,0 +1,209 @@
+namespace seahawk
+
+@derive(Copy, Eq)
+pub enum Win { Main }
+
+const MIN_W: f32 = 1240.0
+const MIN_H: f32 = 860.0
+
+fn ink(hex: u32) -> ui.Color { ui.Color.srgb(((hex >> 16u32) & 255u32).to_u8(), ((hex >> 8u32) & 255u32).to_u8(), (hex & 255u32).to_u8(), 1.0) }
+
+/// Places a child at an exact point of the window.
+fn at(mut v: ui.View<Msg>, x: f32, y: f32) -> ui.StyleId { v.style(ui.Style { pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) }
+
+/// Typed words are bright, the hint in an empty field is not.
+fn typed(mut v: ui.View<Msg>, text: str) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(ink(if text.len() == 0 { 0x7F8B90u32 } else { INK })), bg: .Some(ui.Color.clear()), font: ui.Font.sized(15.0, ui.FACE_REGULAR) })
+}
+
+fn draw(_w: Win, s: App, mut v: ui.View<Msg>) {
+    let f = s.frame()
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(ink(0x15191Cu32)) }) }) { mut v =>
+        v.key(.Space, ui.Mods {}, .Do(.Play))
+        v.key(.Char { ch: 122u32 }, ui.Mods { cmd: true }, .Do(.Undo))
+        v.key(.Char { ch: 122u32 }, ui.Mods { cmd: true, shift: true }, .Do(.Redo))
+        v.key(.Char { ch: 99u32 }, ui.Mods { cmd: true }, .Do(.Copy))
+        v.key(.Char { ch: 118u32 }, ui.Mods { cmd: true }, .Do(.Paste))
+        v.key(.Char { ch: 100u32 }, ui.Mods { cmd: true }, .Do(.Double))
+        v.key(.Char { ch: 115u32 }, ui.Mods { cmd: true }, .Do(.Save))
+        v.key(.Char { ch: 111u32 }, ui.Mods { cmd: true }, .Do(.Open))
+        v.key(.Char { ch: 101u32 }, ui.Mods { cmd: true }, .Do(.Export))
+        v.key(.Enter, ui.Mods {}, .Enter)
+        v.key(.Escape, ui.Mods {}, .Escape)
+        v.key(.Backspace, ui.Mods {}, .DeleteBars)
+        v.image("surface", ui.Size { w: s.vw, h: s.vh }, ui.ImageId.external(ui.ExternalSlot { raw: 1u32 }))
+        let mood = themes()[std.num.min(s.theme.to_u64(), themes().len() - 1)].clone()
+        for i in 0..s.scene.labels.len() {
+            let l = s.scene.labels[i].clone()
+            let align: ui.TextAlign = if l.align == 1u8 { .Center } else if l.align == 2u8 { .Right } else { .Left }
+            // Every label is one line. Its box gets some slack, so that letters wider than reckoned never fold it.
+            let slack = l.w * 0.15 + 6.0
+            let x = if l.align == 1u8 { l.x - slack * 0.5 } else if l.align == 2u8 { l.x - slack } else { l.x }
+            v.col_ix(i, ui.Box { w: .Fill, h: .Hug, style: at(mut v, x, l.y) }) { mut v =>
+                v.text_box("t", l.text, .Fixed { pt: l.w + slack }, .Hug, v.style(ui.Style { color: .Some(ink(mood.ink(l.ink))), font: ui.Font.aligned(l.size, l.face, align) }))
+            }
+        }
+        // Fields show through anything drawn over them, so each leaves when a window or the small prompt covers it.
+        let shut = s.setup || s.lock.len() > 0 || s.theming
+        let window = (s.takes.on && !s.takes.full) || (s.ideas_shown() && !s.takes.on) || s.start_shown()
+        if s.chat && !s.setup && s.lock.len() == 0 { v.col("main", ui.Box { w: .Fill, h: .Hug, style: at(mut v, f.ai_x + 24.0, f.h - GAP - 41.0) }) { mut v =>
+            // It only takes the keys. What is written is kept and drawn by the app itself, in lines.
+            v.col("ask", ui.Box { w: .Fixed { pt: AI_W - 130.0 }, h: .Fixed { pt: 2.0 } }) { mut v => v.text_box("t", "", .Fixed { pt: 1.0 }, .Fixed { pt: 1.0 }, ui.StyleId.none()) }
+            v.on_input { move e =>
+                match e.kind {
+                    .Key { key, .. } => if pen_wants(key, e.mods) { .Send(.PenKey { key, mods: e.mods }) } else { .Pass }
+                    .Text { text } => .Send(.PenText(text.clone()))
+                    .Composing { text, .. } => .Send(.PenMark(text.clone()))
+                    .Focus => .Send(.PenOn(true))
+                    .Blur => .Send(.PenOn(false))
+                    _ => .Pass
+                }
+            }
+        } }
+        let bare = !s.setup && s.lock.len() == 0 && !window
+        if s.tab == TAB_PARTS && bare && s.open_at(f.col_x, f.in_y + 30.0, f.col_w, 26.0) {
+            v.col("chords", ui.Box { w: .Fill, h: .Hug, style: at(mut v, f.col_x + 72.0, f.in_y + 33.0) }) { mut v =>
+                let look = v.style(ui.Style { color: .Some(ink(if s.chords.len() == 0 { 0x7F8B90u32 } else { INK })), bg: .Some(ui.Color.clear()), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+                v.field("changes", s.chord_hint(), s.chords, ui.FieldSpec { w: .Fixed { pt: f.col_w - 82.0 }, h: .Fixed { pt: 22.0 }, style: look }) { move t => .Chords(move t) }
+            }
+        }
+        if s.tab == TAB_SOUND && bare {
+            let (a, b) = f.prompts()
+            if s.open_at(a.0, f.in_y, a.1, 38.0) { v.col("sonic", ui.Box { w: .Fill, h: .Hug, style: at(mut v, a.0 + 14.0, f.in_y + 4.0) }) { mut v =>
+                let look = typed(mut v, s.sonic)
+                v.field("text", if a.1 > 430.0 { "Describe a sound, like glass bells in the rain" } else { "Describe a sound..." }, s.sonic, ui.FieldSpec { w: .Fixed { pt: a.1 - 130.0 }, h: .Fixed { pt: 30.0 }, style: look }) { move t => .Sonic(move t) }
+            } }
+            if s.open_at(b.0, f.in_y, b.1, 38.0) { v.col("effect", ui.Box { w: .Fill, h: .Hug, style: at(mut v, b.0 + 14.0, f.in_y + 4.0) }) { mut v =>
+                let look = typed(mut v, s.fx_wish)
+                v.field("text", if b.1 > 430.0 { "Describe an effect, like a train in a tunnel" } else { "Describe an effect..." }, s.fx_wish, ui.FieldSpec { w: .Fixed { pt: b.1 - 130.0 }, h: .Fixed { pt: 30.0 }, style: look }) { move t => .FxWish(move t) }
+            } }
+            if s.open_at(f.plug_x, f.in_y + PLUG_Y, 220.0, 44.0) { v.col("title", ui.Box { w: .Fill, h: .Hug, style: at(mut v, f.plug_x + 14.0, f.in_y + PLUG_Y + 9.0) }) { mut v =>
+                let look = v.style(ui.Style { color: .Some(ink(INK)), bg: .Some(ui.Color.clear()), font: ui.Font.sized(19.0, 16u8) })
+                v.field("name", "Name", s.song.tracks[s.tr.to_u64()].name, ui.FieldSpec { w: .Fixed { pt: 196.0 }, h: .Fixed { pt: 30.0 }, style: look }) { move t => .Name(move t) }
+            } }
+        }
+        if window && !shut && s.step() != 2u32 {
+            let (mx, my, mw) = if s.takes.on { let b = s.board(); (b.x + 20.0, b.y + b.h - 48.0, b.w - 212.0) } else if s.start_shown() { let (x, y, w, _) = s.start_board(); (x + 20.0, y + 140.0, w - 212.0) } else if s.step() == 3u32 { let (x, y, w, h) = s.way_board(); (x + 20.0, y + h - 96.0, w - 40.0) } else { let (x, y, w, h, _) = s.idea_board(); (x + 20.0, y + h - 48.0, w - 212.0) }
+            v.col("more", ui.Box { w: .Fill, h: .Hug, style: at(mut v, mx + 10.0, my + 1.0) }) { mut v =>
+                let look = typed(mut v, s.more)
+                v.field("text", s.more_hint(), s.more, ui.FieldSpec { w: .Fixed { pt: mw - 20.0 }, h: .Fixed { pt: 30.0 }, style: look }) { move t => .More(move t) }
+            }
+        }
+        if s.setup && s.lock.len() == 0 && !s.theming {
+            let (x, y) = s.setup_at()
+            v.col("brain", ui.Box { w: .Fill, h: .Hug, style: at(mut v, x + 36.0, y + 228.0) }) { mut v =>
+                let look = typed(mut v, s.models[s.tool.to_u64()])
+                v.field("model", "The agent's default", s.models[s.tool.to_u64()], ui.FieldSpec { w: .Fixed { pt: 194.0 }, h: .Fixed { pt: 30.0 }, style: look }) { move t => .Model(move t) }
+            }
+            v.col("extra", ui.Box { w: .Fill, h: .Hug, style: at(mut v, x + 524.0, y + 228.0) }) { mut v =>
+                let look = typed(mut v, s.options[s.tool.to_u64()])
+                v.field("option", "None", s.options[s.tool.to_u64()], ui.FieldSpec { w: .Fixed { pt: SETUP_W - 560.0 }, h: .Fixed { pt: 30.0 }, style: look }) { move t => .Option(move t) }
+            }
+            if s.tool == 3u32 { v.col("tool", ui.Box { w: .Fill, h: .Hug, style: at(mut v, x + 36.0, y + 302.0) }) { mut v =>
+                let look = typed(mut v, s.own)
+                v.field("own", "my-agent --flag {file}", s.own, ui.FieldSpec { w: .Fixed { pt: SETUP_W - 72.0 }, h: .Fixed { pt: 30.0 }, style: look }) { move t => .Own(move t) }
+            } }
+        }
+        if s.pop.on && !shut {
+            v.col("pop", ui.Box { w: .Fill, h: .Hug, style: at(mut v, s.pop.x + 20.0, s.pop.y + 41.0) }) { mut v =>
+                let look = typed(mut v, s.aside)
+                v.field("aside", "What should change here?", s.aside, ui.FieldSpec { w: .Fixed { pt: POP_W - 104.0 }, h: .Fixed { pt: 34.0 }, style: look }) { move t => .Aside(move t) }
+            }
+        }
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button, clicks } => .Send(.Down { x: e.x, y: e.y, right: button == .Right, clicks, shift: e.mods.shift })
+            .Move => .Send(.Move { x: e.x, y: e.y })
+            .Up { .. } | .Cancel => .Send(.Up)
+            .Leave => .Send(.Move { x: -1.0, y: -1.0 })
+            .Wheel { dx, dy, precise } => .Send(.Wheel { x: e.x, y: e.y, dx: if precise { dx } else { dx * 24.0 }, dy: if precise { dy } else { dy * 24.0 }, zoom: e.mods.cmd || e.mods.ctrl })
+            _ => .Pass
+        }
+    }
+}
+
+/// Whether the small prompt leaves this place free.
+fn App.open_at(s: App, x: f32, y: f32, w: f32, h: f32) -> bool { !s.pop.on || s.pop.x > x + w || s.pop.x + POP_W < x || s.pop.y > y + h || s.pop.y + s.pop.h < y }
+
+fn shell(s: App, mut sh: ui.app.Shell<Win, Msg>) {
+    sh.window_with(.Main, "Heartbeat", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.app.Size { w: s.vw, h: s.vh }, min: .Some(ui.app.Size { w: MIN_W, h: MIN_H }) }, capacity: 4096
+    })
+    sh.every("tick", std.time.millis(16), .Tick)
+}
+
+/// Rebuilds the picture and the click areas from the current state.
+fn App.arrange(mut s: App) {
+    let sc = std.mem.replace(mut s.scene, Scene {})
+    sc.build(s)
+    s.scene = move sc
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    let s = App { song: Song.fresh(), t0: std.perf.now_ns() }
+    s.dir = std.sys.Env.var("SEAHAWK_DIR") ?? std.path.join(home, "Library/Application Support/Seahawk")
+    s.music = std.path.join(home, "Music")
+    // For tests: another window size, such as 1920x1080.
+    let size = (std.sys.Env.var("SEAHAWK_SIZE") ?? "").split("x")
+    if size.len() == 2 { s.vw = (std.num.parse_f64(size[0]) ?? 1440.0).to_f32(); s.vh = (std.num.parse_f64(size[1]) ?? 900.0).to_f32() }
+    try { std.sys.Fs.make_dir_all(s.dir)? } catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("heartbeat: cannot create ${s.dir}") }
+    s.load_settings()
+    // Songs used to be kept under another name. That file is read once and left as it was.
+    if s.load(std.path.join(s.dir, "autosave.json")) || s.load(std.path.join(s.dir, "autosave.seahawk")) {
+        s.talk = try { std.json.decode<Vec<Turn>>(std.sys.Fs.read_text(std.path.join(s.dir, "talk.json"))?)? } catch { std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => [] }
+    }
+    if s.song.used() > 0u32 { s.ideas = try { std.json.decode<Ideas>(std.sys.Fs.read_text(std.path.join(s.dir, "ideas.json"))?)? } catch { std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => Ideas {} } }
+    s.ideas.building = false
+    if s.ideas.again { s.ideas = Ideas {} }
+    s.picking = s.ideas.on
+    s.unsaved_ns = 0
+    let path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+    provide { ui.WindowHost, ui.MacUnsafeHost, Mac } {
+        // Apps opened from Finder get a bare PATH, so add the places the AI tools install to.
+        let places = "$path:$home/.local/bin:/opt/homebrew/bin:/usr/local/bin:$home/.bun/bin:$home/.claude/local:$home/.opencode/bin:/usr/bin:/bin"
+        Mac.set_path(cstr(places))
+        for d in places.split(":") { s.paths.push(d.clone()) }
+        if Mac.audio_open() == 0u32 { s.note("No sound output was found", true) }
+        defer Mac.audio_close()
+        let script = std.sys.Env.var("SEAHAWK_SCRIPT") ?? ""
+        let driven = script.len() > 0
+        let steps = Script.load(if driven { std.sys.Fs.read_text(script) ?? "" } else { "" })
+        if driven { Mac.quiet() }
+        let r = if driven { ui.app.Runner.open_headless<Win, Msg>() } else { ui.app.Runner.open<Win, Msg>() }
+        defer r.close()
+        r.font(16u8, "Avenir Next Condensed", 3u8)
+        s.arrange()
+        let host: u64 = 0
+        while r.next(mut s, shell, draw, { mut s, move m, mut c =>
+            s.on(move m)
+            s.reflow(host)
+            s.arrange()
+            if s.focus == 1u32 && !s.chat { s.focus = 0u32 }
+            if s.focus != 0u32 {
+                c.focus(if s.focus == 2u32 { ui.key("root").child("pop").child("aside") } else if s.focus == 3u32 { ui.key("root").child("tool").child("own") } else if s.focus == 4u32 { ui.key("root").child("sonic").child("text") } else if s.focus == 5u32 { ui.key("root").child("effect").child("text") } else if s.focus == 6u32 { ui.key("root").child("more").child("text") } else { ui.key("root").child("main").child("ask") })
+                s.focus = 0u32
+            }
+        }) {
+            if driven {
+                if steps.shot.len() > 0 { let _ = r.with_window(.Main) { mut w => if !w.screenshot(steps.shot) { std.sys.Stdio.eprintln("no picture") } } }
+                s.on(.Tick)
+                if !steps.step(mut s) { break }
+                for k in steps.keys { let _ = ui.WindowHost.post_event(host, k.0.to_u64(), k.1.to_u64(), k.2.to_i64(), 0) }
+                s.reflow(host)
+                s.arrange()
+                r.invalidate_all()
+                std.time.sleep(std.time.millis(16))
+            }
+            host = r.window_handle(.Main)
+            let info = r.window(.Main) ?? ui.WindowInfo {}
+            if info.w > 100.0 && (info.w != s.vw || info.h != s.vh) { s.vw = info.w; s.vh = info.h; s.arrange() }
+            let t = ((std.perf.now_ns() - s.t0) / 1000000).to_f32() / 1000.0
+            let tex = Mac.frame(s.scene.insts, s.vw, s.vh, if info.scale > 0.5 { info.scale } else { 2.0 }, t, (s.tick / 96.0).to_f32(), s.level, s.mood())
+            if tex != 0 { let _ = r.with_window(.Main) { mut w => let _ = w.bind_external(ui.ExternalSlot { raw: 1u32 }, .MetalTexture, tex, true) } }
+        }
+        s.finish()
+    }
+    0
+}

@@ -1,0 +1,668 @@
+/// The sound engine. `sh_render` runs on the CoreAudio thread: it reads flat slices that the host
+/// owns, allocates nothing and takes no locks.
+namespace seahawk.dsp
+
+pub const SR: f32 = 48000.0
+/// Ticks in a sixteenth note, and in a 4/4 bar.
+pub const TPS: u32 = 24u32
+pub const BAR: u32 = 384u32
+/// Most channels the mixer has room for, and most notes that can sound at once.
+pub const TRACKS: u64 = 128
+pub const VOICES: u64 = 96
+/// An event on this channel changes the tempo: its `vel` is how fast the song runs from there, 1 being normal.
+pub const TEMPO: u32 = 65535u32
+/// An event on this channel moves the filter over the whole mix: `vel` above 0 closes a low-pass, below 0 raises a high-pass.
+pub const SWEEP: u32 = 65534u32
+
+/// Offsets into the `fx` scratch slice, which starts zeroed.
+priv const DLY: u64 = 0
+priv const DLY_N: u64 = 65536
+priv const REV: u64 = 131072
+priv const REV_N: u64 = 8192
+priv const FXS: u64 = 196608
+/// Effect memory for every track and the whole mix, their amps, each voice's own memory, the strings of
+/// every voice, and last the delay lines, which take no real memory until an effect uses them.
+priv const RACK: u64 = 197632
+priv const CAB: u64 = 259552
+priv const MEM: u64 = 265744
+priv const STR: u64 = 290320
+priv const CHO: u64 = 683536
+/// What the pads hold on to: the last seconds of the mix, and a few cells.
+priv const LV: u64 = 51408400
+pub const FX_LEN: u64 = LV + LV_ALL
+priv const S_REV_LP: u64 = 0
+priv const S_DLP: u64 = 210
+priv const S_DUCK: u64 = 212
+priv const S_GAIN: u64 = 213
+priv const S_SMOOTH: u64 = 300
+/// The mix filter: where it is going, where it is, and its memory.
+priv const S_SWEEP: u64 = 310
+/// Eighth notes gone by, which keeps moving while the song stands still.
+priv const S_BEAT: u64 = 320
+
+/// One note of the song, or one live note when `at` is ignored.
+@repr(C) @derive(Copy)
+pub struct Ev {
+    pub at: u32 = 0u32
+    pub len: u32 = 24u32
+    pub ch: u32 = 0u32
+    pub key: u32 = 60u32
+    /// How the note is played (see horns.blood).
+    pub art: u32 = 0u32
+    pub vel: f32 = 0.8
+}
+
+/// What one track sounds like.
+@repr(C) @derive(Copy)
+pub struct Chan {
+    pub kind: u32 = 0u32
+    pub on: u32 = 1u32
+    pub vol: f32 = 0.8
+    pub pan: f32 = 0.0
+    pub rev: f32 = 0.0
+    pub dly: f32 = 0.0
+    pub p0: f32 = 0.5
+    pub p1: f32 = 0.5
+    pub p2: f32 = 0.5
+    pub p3: f32 = 0.5
+    pub p4: f32 = 0.5
+    pub p5: f32 = 0.5
+    pub p6: f32 = 0.5
+    pub p7: f32 = 0.5
+    /// Its effects: where they start in the list of all of them, how many there are, and how many come before the amp.
+    pub fx_at: u32 = 0u32
+    pub fx_n: u32 = 0u32
+    pub fx_pre: u32 = 0u32
+    pub spare: u32 = 0u32
+}
+
+@repr(C) @derive(Copy)
+pub struct Voice {
+    pub live: u32 = 0u32
+    pub ch: u32 = 0u32
+    pub kind: u32 = 0u32
+    pub slot: u32 = 0u32
+    pub key: f32 = 60.0
+    pub hz: f32 = 220.0
+    pub vel: f32 = 0.0
+    pub age: f32 = 0.0
+    pub gate: f32 = 0.0
+    pub env: f32 = 0.0
+    pub fenv: f32 = 0.0
+    pub ph0: f32 = 0.0
+    pub ph1: f32 = 0.0
+    pub ph2: f32 = 0.0
+    pub ph3: f32 = 0.0
+    pub z0: f32 = 0.0
+    pub z1: f32 = 0.0
+    pub z2: f32 = 0.0
+    pub z3: f32 = 0.0
+    pub pos: f32 = 0.0
+    pub seed: u32 = 1u32
+    pub rel: u32 = 0u32
+}
+
+/// The clock and master settings. The host keeps `tick` between blocks and refreshes the rest.
+@repr(C) @derive(Copy)
+pub struct Clock {
+    pub playing: u32 = 0u32
+    pub loop_from: u32 = 0u32
+    pub loop_to: u32 = 384u32
+    pub looping: u32 = 1u32
+    pub cursor: u32 = 0u32
+    pub was_playing: u32 = 0u32
+    pub rng: u32 = 7919u32
+    pub ended: u32 = 0u32
+    pub tick: f64 = 0.0
+    pub bpm: f32 = 120.0
+    /// How fast the song runs just now; tempo events change it.
+    pub pace: f32 = 1.0
+    pub master: f32 = 0.8
+    pub duck: f32 = 0.0
+    pub dfb: f32 = 0.35
+    pub rsize: f32 = 0.7
+    /// Set by the host when the song or the position changed, so the engine finds its place again.
+    pub fresh: u32 = 1u32
+    /// The effects on the whole mix, in the list of all effects.
+    pub mix_at: u32 = 0u32
+    pub mix_n: u32 = 0u32
+    pub spare: u32 = 0u32
+}
+
+@overflow(wrap) @inline
+priv fn rnd(mut s: u32) -> f32 {
+    s = s * 1664525u32 + 1013904223u32
+    (s >> 8u32).to_f32() / 8388608.0 - 1.0
+}
+
+@inline
+priv fn clamp(x: f32, lo: f32, hi: f32) -> f32 { if x < lo { lo } else if x > hi { hi } else { x } }
+
+/// A bounded soft curve; also turns NaN into silence, so one bad sample cannot stick in a delay.
+@inline
+priv fn soft(x: f32) -> f32 {
+    if !(x > -1.0e6 && x < 1.0e6) { return 0.0 }
+    let c = clamp(x, -3.0, 3.0)
+    c * (27.0 + c * c) / (27.0 + 9.0 * c * c)
+}
+
+@inline
+priv fn blep(t: f32, dt: f32) -> f32 {
+    if t < dt {
+        let x = t / dt
+        x + x - x * x - 1.0
+    } else if t > 1.0 - dt {
+        let x = (t - 1.0) / dt
+        x * x + x + x + 1.0
+    } else { 0.0 }
+}
+
+/// Sine to triangle to saw to square as `w` goes from 0 to 1.
+@inline
+priv fn osc(ph: f32, dt: f32, w: f32) -> f32 {
+    let x = w * 3.0
+    let tri = 4.0 * std.f32.abs(ph - 0.5) - 1.0
+    let saw = 2.0 * ph - 1.0 - blep(ph, dt)
+    if x < 1.0 {
+        let s = std.f32.cos(ph * 6.2831853)
+        return s + (tri - s) * x
+    }
+    if x < 2.0 { return tri + (saw - tri) * (x - 1.0) }
+    let half = if ph < 0.5 { ph + 0.5 } else { ph - 0.5 }
+    let sq = (if ph < 0.5 { 1.0 } else { -1.0 }) + blep(ph, dt) - blep(half, dt)
+    saw + (sq * 0.8 - saw) * (x - 2.0)
+}
+
+@inline
+priv fn wrap1(p: f32) -> f32 { if p >= 1.0 { p - 1.0 } else { p } }
+
+pub fn hz_of(key: f32) -> f32 { 440.0 * std.f32.exp2((key - 69.0) / 12.0) }
+
+/// Per-sample factor that falls to 0.1% after `s` seconds.
+/// The start of a note is heard even while the kick pushes its channel away. Without this, a note that
+/// falls on the kick only comes through once the push is over, and sounds late.
+const ATTACK: f32 = 3600.0
+
+@inline
+priv fn fall(s: f32) -> f32 { std.f32.exp(-6.9 / (s * SR)) }
+
+priv fn start(mut vs: [Voice], mut fx: [f32], e: Ev, c: Chan, tick_smp: f32, mut rng: u32) {
+    let best: u64 = 0
+    let low: f32 = 1.0e9
+    let glides = (c.kind == K_WIND && c.p7 > 0.02) || ((c.kind == K_GUITAR || c.kind == K_FOLK) && c.p5 > 0.3) || is_horn(c.kind) || c.kind == K_MONO || c.kind == K_GROWL
+    // Drums cut their own last hit. A cymbal is struck again while it rings, as a real one is.
+    let mono = c.kind < 4u32 || c.kind == K_BRUSH || c.kind == K_BOX
+    let from: f32 = 0.0
+    let nearest: f32 = 1.0e9
+    let held: f32 = 0.0
+    let held_f: f32 = 0.0
+    let slides = is_horn(c.kind) || c.kind == K_MONO || c.kind == K_GROWL
+    for i in 0..vs.len {
+        let mine = vs[i].live == 1u32 && vs[i].ch == e.ch
+        if mine && c.kind == K_CYM && vs[i].kind == K_CYM && vs[i].gate > 0.0 {
+            vs[i].vel = e.vel
+            vs[i].key = e.key.to_f32()
+            vs[i].age = 0.0
+            let v = vs[i]
+            if i < VOICES { strike(mut v, c, mut fx, MEM + i * VM, true) }
+            return
+        }
+        // Notes of one chord start together, so only an older note can lead into this one.
+        // A horn slurs when the last note is still being blown.
+        if glides && mine && vs[i].age > 480.0 && vs[i].env > 0.2 && !(slides && vs[i].rel == 1u32 && vs[i].env < 0.6) {
+            if vs[i].age < nearest { nearest = vs[i].age; from = vs[i].hz * vs[i].ph3; held = vs[i].env; held_f = vs[i].fenv }
+            vs[i].rel = 1u32
+            vs[i].gate = 0.0
+            if slides { vs[i].env = vs[i].env * 0.4 }
+        }
+        if mono && mine && vs[i].rel == 0u32 && !(vs[i].kind == 2u32 && vs[i].key > 69.5) {
+            vs[i].rel = 1u32
+            vs[i].gate = 0.0
+        }
+        // The same piano key struck twice is the same string.
+        if mine && c.kind == K_PIANO && vs[i].key == e.key.to_f32() { vs[i].rel = 1u32; vs[i].gate = 0.0 }
+        let score = if vs[i].live == 0u32 { -1.0 } else { vs[i].env * (1.0 - std.num.min(vs[i].age / 400000.0, 0.9)) + (if vs[i].rel == 0u32 { 1.0 } else { 0.0 }) }
+        if score < low { low = score; best = i }
+    }
+    let key = e.key.to_f32()
+    let seed = (rnd(mut rng) * 1000000.0 + 1000001.0).to_u32()
+    let v = Voice {
+        live: 1u32, ch: e.ch, kind: c.kind, key, hz: hz_of(key), vel: e.vel
+        slot: if c.kind == K_GUITAR { if e.len <= TPS { 1u32 } else { 0u32 } } else if c.kind == K_BRUSH { if e.len > TPS * 2u32 { 1u32 } else { 0u32 } } else { e.art }
+        gate: e.len.to_f32() * tick_smp, fenv: 1.0, seed
+        ph1: 0.31, ph2: 0.62, ph3: 0.17
+        env: if c.kind == 4u32 || c.kind == K_WIND || c.kind == K_ORGAN || is_horn(c.kind) || (is_electro(c.kind) && c.kind != K_BOX) { 0.0 } else { 1.0 }
+    }
+    if c.kind > 5u32 {
+        v.ph1 = 0.0
+        v.ph2 = 0.0
+        v.ph3 = if c.kind == K_BELL { 0.0 } else if from > 1.0 { from / v.hz } else { 1.0 }
+        if c.kind != K_BELL { v.fenv = 0.0 }
+    }
+    if best >= VOICES { return }
+    let m = MEM + best * VM
+    if is_horn(c.kind) {
+        for i in 0..24u64 { fx[m + i] = 0.0 }
+        fx[m + 1] = v.hz / SR
+        // A slurred note takes over the breath of the one before it.
+        if from > 1.0 { v.env = held * 0.75; v.fenv = e.vel * 0.7 }
+    }
+    if is_electro(c.kind) {
+        v.fenv = 1.0
+        for i in 0..16u64 { fx[m + i] = 0.0 }
+        if c.kind == K_SUPER { for i in 0..8u64 { fx[m + i] = rnd(mut rng) * 0.5 + 0.5; if fx[m + i] >= 1.0 { fx[m + i] = 0.0 } } }
+        if c.kind == K_MONO || c.kind == K_FM { fx[m] = 1.0 }
+        // A slide goes on where the last note was, without a new attack.
+        if c.kind == K_MONO && from > 1.0 { v.env = held; v.fenv = if c.p1 > 0.05 { held_f } else { 1.0 } }
+    }
+    if c.kind == K_PIANO || c.kind == K_CYM || c.kind == K_SKIN { strike(mut v, c, mut fx, m, false) }
+    vs[best] = v
+}
+
+/// Adds one drum voice to `(l, r)` for one sample.
+@inline
+priv fn drum(mut v: Voice, c: Chan) -> f32 {
+    let t = v.age / SR
+    // Hats above A4 are crash cymbals; they ring long and sit lower.
+    let crash = v.kind == 2u32 && v.key > 69.5
+    let tune = std.f32.exp2((if crash { v.key - 76.0 } else { v.key - 60.0 }) / 12.0 + (c.p0 - 0.5) * 2.0)
+    let n = rnd(mut v.seed)
+    if v.kind == 0u32 {
+        // Kick: a sine whose pitch falls fast, plus a click.
+        let f = 48.0 * tune * (1.0 + (2.0 + c.p2 * 7.0) * std.f32.exp(-t * (60.0 - c.p3 * 35.0)))
+        v.ph0 = wrap1(v.ph0 + f / SR)
+        v.env = v.env * fall(0.12 + c.p1 * 0.9)
+        let click = n * std.f32.exp(-t * 400.0) * c.p4 * 0.7
+        let body = std.f32.sin(v.ph0 * 6.2831853) * v.env
+        return soft((body + click) * (1.0 + c.p5 * 5.0)) * 1.1
+    }
+    if v.kind == 1u32 {
+        // Snare: two tones under band-passed noise.
+        v.ph0 = wrap1(v.ph0 + 185.0 * tune / SR)
+        v.ph1 = wrap1(v.ph1 + 331.0 * tune / SR)
+        let tone = (std.f32.sin(v.ph0 * 6.2831853) + 0.6 * std.f32.sin(v.ph1 * 6.2831853)) * std.f32.exp(-t * 22.0)
+        // A gated snare holds its room and then shuts it.
+        let hold = c.p6 * 0.32
+        v.env = if c.p6 > 0.02 && t < hold { std.num.max(v.env * fall(0.08 + c.p1 * 0.5), 0.5) } else { v.env * fall(if c.p6 > 0.02 { 0.05 } else { 0.08 + c.p1 * 0.5 }) }
+        let g = 0.12 + c.p2 * 0.6
+        v.z0 += g * (n - v.z0)
+        v.z1 += 0.06 * (v.z0 - v.z1)
+        let snap = 1.0 + c.p3 * 2.0 * std.f32.exp(-t * 90.0)
+        return soft((tone * (1.0 - c.p4) * 0.9 + (v.z0 - v.z1) * v.env * snap * (0.6 + c.p4)) * (1.0 + c.p5 * 4.0))
+    }
+    if v.kind == 2u32 {
+        // Hat: six clashing squares and noise, high-passed. Keys above middle C open it.
+        let f = 317.0 * tune / SR
+        v.ph0 = wrap1(v.ph0 + f)
+        v.ph1 = wrap1(v.ph1 + f * 1.483)
+        v.ph2 = wrap1(v.ph2 + f * 1.932)
+        v.ph3 = wrap1(v.ph3 + f * 2.546)
+        let m = (if v.ph0 < 0.5 { 1.0 } else { -1.0 }) * (if v.ph1 < 0.5 { 1.0 } else { -1.0 })
+            + (if v.ph2 < 0.5 { 1.0 } else { -1.0 }) * (if v.ph3 < 0.5 { 1.0 } else { -1.0 })
+        let open = if crash { 2.6 } else if v.key > 60.5 { 0.35 } else { 0.0 }
+        v.env = v.env * fall(0.03 + c.p1 * 0.35 + open)
+        let x = if crash { m * 0.2 + n * (0.55 + 0.5 * std.f32.exp(-t * 14.0)) } else { m * 0.35 * (1.0 - c.p4) + n * (0.3 + c.p4 * 0.5) }
+        let g = if crash { 0.3 } else { 0.25 + (1.0 - c.p2) * 0.6 }
+        v.z0 += g * (x - v.z0)
+        let h = x - v.z0
+        v.z1 += g * (h - v.z1)
+        return soft((h - v.z1) * v.env * (1.0 + c.p5 * 3.0)) * 0.8
+    }
+    // Clap: four quick bursts of band-passed noise, then a tail.
+    let burst = if t < 0.033 {
+        let u = t / 0.011
+        std.f32.exp(-(u - std.f32.floor(u)) * (3.0 + c.p3 * 5.0))
+    } else { std.f32.exp(-(t - 0.033) * (34.0 - c.p1 * 28.0)) }
+    v.env = burst
+    let g = clamp((0.1 + c.p2 * 0.35) * tune, 0.02, 0.9)
+    v.z0 += g * (n - v.z0)
+    v.z1 += g * 0.45 * (v.z0 - v.z1)
+    soft((v.z0 - v.z1) * burst * 3.2 * (1.0 + c.p5 * 3.0)) * 0.8
+}
+
+/// Renders `out` as interleaved stereo. `song` is sorted by `at`; `live` holds notes to start now.
+@export("sh_render")
+pub fn sh_render(
+    mut out: [f32], mut ck: Clock, mut vs: [Voice], mut fx: [f32], song: [Ev], live: [Ev],
+    chans: [Chan], fxs: [Stage], cuts: [Cut], smp: [f32], mut meter: [f32], mut scope: [f32],
+) {
+    let frames = out.len / 2
+    let nt = std.num.min(chans.len, TRACKS)
+    if fx.len < FX_LEN || meter.len < TRACKS + 2 || vs.len < 1 { return }
+    if ck.playing == 1u32 && ck.was_playing == 0u32 {
+        if ck.looping == 1u32 && (ck.tick < ck.loop_from.to_f64() || ck.tick >= ck.loop_to.to_f64()) { ck.tick = ck.loop_from.to_f64() }
+        ck.ended = 0u32
+        ck.fresh = 1u32
+    }
+    let found = ck.fresh == 1u32
+    if found { ck.fresh = 0u32; ck.cursor = seek(song, if ck.was_playing == 1u32 { ck.tick - step_of(ck) + 1.0e-6 } else { ck.tick }); ck.pace = pace_at(song, ck.cursor); fx[FXS + S_SWEEP] = sweep_at(song, ck.cursor); punch_at(mut fx, song, ck.cursor) }
+    if ck.playing == 0u32 { fx[FXS + S_SWEEP] = 0.0; punch_clear(mut fx) }
+    let tick_inc = step_of(ck)
+    let tick_smp = (1.0 / tick_inc).to_f32()
+    if found && ck.playing == 1u32 { if ck.was_playing == 0u32 { seek_cuts(mut vs, song, chans, cuts, ck.tick, tick_smp) } else { check_cuts(mut vs, song) } }
+    for e in live { if e.ch == PUNCH { punch_set(mut fx, e) } else if e.ch.to_u64() < nt { if chans[e.ch.to_u64()].kind == K_CLIP { play_cut(mut vs, e, cuts, tick_smp, 0.0) } else { start(mut vs, mut fx, e, chans[e.ch.to_u64()], tick_smp, mut ck.rng) } } }
+    if ck.playing == 0u32 && ck.was_playing == 1u32 {
+        for i in 0..vs.len { vs[i].gate = 0.0; if vs[i].kind == K_CLIP { vs[i].rel = 1u32 } }
+    }
+    ck.was_playing = ck.playing
+
+    // Per-block constants for each track.
+    let gl: [f32; 128] = [0.0; 128]
+    let gr: [f32; 128] = [0.0; 128]
+    let peak: [f32; 128] = [0.0; 128]
+    let racked: [bool; 128] = [false; 128]
+    let cab: [f32; 128] = [0.0; 128]
+    for c in 0..nt {
+        let ch = chans[c]
+        let g = if ch.on == 1u32 { ch.vol * ch.vol * 1.2 } else { 0.0 }
+        gl[c] = g * std.f32.cos((ch.pan + 1.0) * 0.7853981)
+        gr[c] = g * std.f32.sin((ch.pan + 1.0) * 0.7853981)
+        racked[c] = needs_rack(ch) && (ch.fx_at + ch.fx_n).to_u64() <= fxs.len
+        if racked[c] { settle(mut fx, fxs, ch.fx_at, ch.fx_n, RACK + c * STAGES * STATE, CHO + c * STAGES * LINES) }
+        cab[c] = std.f32.tan(3.14159265 * (2300.0 + ch.p2 * 4700.0) / SR)
+    }
+    let eighth = (tick_inc / 48.0).to_f32()
+    let whole = Chan { kind: K_SUPER, fx_at: ck.mix_at, fx_n: ck.mix_n }
+    let mixed = ck.mix_n > 0u32 && (ck.mix_at + ck.mix_n).to_u64() <= fxs.len
+    if mixed { settle(mut fx, fxs, ck.mix_at, ck.mix_n, RACK + TRACKS * STAGES * STATE, CHO + TRACKS * STAGES * LINES) }
+    let dt_len = clamp(tick_smp * 72.0, 2000.0, 65000.0).to_u64()
+    let fb = 0.7 + ck.rsize * 0.28
+    let duck_rec = fall(0.28)
+    let bl: [f32; 128] = [0.0; 128]
+    let br: [f32; 128] = [0.0; 128]
+    let fresh: [f32; 128] = [0.0; 128]
+
+    for n in 0..frames {
+        if ck.playing == 1u32 {
+            let len = song.len
+            // Start every note whose time has come. Swing and feel are already in the times.
+            loop {
+                if ck.cursor.to_u64() >= len { break }
+                let e = song[ck.cursor.to_u64()]
+                if ck.looping == 1u32 && e.at >= ck.loop_to { break }
+                if e.at.to_f64() > ck.tick { break }
+                if e.ch == TEMPO { ck.pace = e.vel; tick_inc = step_of(ck); tick_smp = (1.0 / tick_inc).to_f32() }
+                if e.ch == SWEEP { fx[FXS + S_SWEEP] = e.vel }
+                if e.ch == PUNCH { punch_set(mut fx, e) }
+                if e.ch.to_u64() < nt {
+                    let c = chans[e.ch.to_u64()]
+                    if c.kind == K_CLIP { play_cut(mut vs, e, cuts, tick_smp, 0.0) } else { start(mut vs, mut fx, e, c, tick_smp, mut ck.rng) }
+                    if c.kind == 0u32 && c.on == 1u32 { fx[FXS + S_DUCK] = 1.0 }
+                }
+                ck.cursor += 1u32
+            }
+            ck.tick += tick_inc
+            if ck.tick >= ck.loop_to.to_f64() {
+                if ck.looping == 1u32 {
+                    ck.tick = ck.loop_from.to_f64() + (ck.tick - ck.loop_to.to_f64())
+                    ck.cursor = seek(song, ck.loop_from.to_f64())
+                    ck.pace = pace_at(song, ck.cursor)
+                    fx[FXS + S_SWEEP] = sweep_at(song, ck.cursor)
+                    tick_inc = step_of(ck)
+                    tick_smp = (1.0 / tick_inc).to_f32()
+                    punch_at(mut fx, song, ck.cursor)
+                    seek_cuts(mut vs, song, chans, cuts, ck.loop_from.to_f64(), tick_smp)
+                } else {
+                    ck.playing = 0u32
+                    ck.was_playing = 0u32
+                    ck.ended = 1u32
+                }
+            }
+        }
+        let duck = fx[FXS + S_DUCK] * duck_rec
+        fx[FXS + S_DUCK] = duck
+
+        let l: f32 = 0.0
+        let r: f32 = 0.0
+        let sr: f32 = 0.0
+        let sd: f32 = 0.0
+        let w = head(mut fx).to_u64()
+        let beat = if ck.playing == 1u32 { (ck.tick % 3072.0).to_f32() / 48.0 } else { fx[FXS + S_BEAT] + eighth }
+        if beat >= 64.0 { beat -= 64.0 }
+        fx[FXS + S_BEAT] = beat
+        for c in 0..nt { bl[c] = 0.0; br[c] = 0.0; fresh[c] = 0.0 }
+        for i in 0..vs.len {
+            if vs[i].live == 0u32 { continue }
+            let ci = vs[i].ch.to_u64()
+            if ci >= nt { vs[i].live = 0u32; continue }
+            let c = chans[ci]
+            let v = vs[i]
+            if v.age < ATTACK { fresh[ci] = std.num.max(fresh[ci], 1.0 - v.age / ATTACK) }
+            let xl: f32 = 0.0
+            let xr: f32 = 0.0
+            if v.kind < 4u32 {
+                let x = drum(mut v, c) * v.vel
+                if v.rel == 1u32 { v.vel = v.vel * 0.996 }
+                xl = x
+                xr = x
+                if v.env * v.vel < 0.0004 && v.age > 2400.0 { v.live = 0u32 }
+            } else if v.kind == 4u32 {
+                // Subtractive synth: a detuned pair and a sub into a resonant low-pass.
+                if v.age >= v.gate { v.rel = 1u32 }
+                if v.rel == 0u32 {
+                    let a = 0.002 + c.p5 * c.p5 * 1.5
+                    v.env += (1.02 - v.env) * (3.9 / (a * SR))
+                    if v.env > 1.0 { v.env = 1.0 }
+                } else { v.env = v.env * fall(0.04 + c.p6 * c.p6 * 3.0) }
+                v.fenv = v.fenv * fall(0.08 + c.p6 * 1.6)
+                let d = v.hz / SR
+                let det = c.p1 * c.p1 * 0.03
+                let d0 = d * (1.0 + det)
+                let d1 = d * (1.0 - det)
+                v.ph0 = wrap1(v.ph0 + d0)
+                v.ph1 = wrap1(v.ph1 + d1)
+                v.ph2 = wrap1(v.ph2 + d * 0.5)
+                v.ph3 = wrap1(v.ph3 + d * (1.0 + det * 0.37))
+                let a = osc(v.ph0, d0, c.p0)
+                let b = osc(v.ph1, d1, c.p0)
+                let m = osc(v.ph3, d, c.p0) * 0.7 + std.f32.sin(v.ph2 * 6.2831853) * c.p7 * 1.3
+                let oct = c.p2 * 9.0 + c.p4 * 4.5 * v.fenv * (0.4 + 0.6 * v.vel) + (v.key - 60.0) / 36.0
+                let fc = clamp(35.0 * std.f32.exp2(oct), 30.0, 15000.0)
+                let g = std.f32.tan(3.14159265 * fc / SR)
+                let k = 2.0 - c.p3 * 1.88
+                let a1 = 1.0 / (1.0 + g * (g + k))
+                let inl = m * 0.6 + a * 0.75 + b * 0.25
+                let inr = m * 0.6 + a * 0.25 + b * 0.75
+                let v3 = inl - v.z1
+                let y1 = a1 * (v.z0 + g * v3)
+                let y2 = v.z1 + g * y1
+                v.z0 = 2.0 * y1 - v.z0
+                v.z1 = 2.0 * y2 - v.z1
+                let w3 = inr - v.z3
+                let w1 = a1 * (v.z2 + g * w3)
+                let w2 = v.z3 + g * w1
+                v.z2 = 2.0 * w1 - v.z2
+                v.z3 = 2.0 * w2 - v.z3
+                let amp = v.env * v.vel * 0.34
+                xl = y2 * amp
+                xr = w2 * amp
+                if v.rel == 1u32 && v.env < 0.0004 { v.live = 0u32 }
+            } else if v.kind == K_GUITAR || v.kind == K_FOLK {
+                if i >= VOICES { v.live = 0u32 } else {
+                    let (a, b) = string(mut v, c, mut fx, STR + i * STR_ALL)
+                    xl = a
+                    xr = b
+                }
+            } else if v.kind == K_BELL {
+                let (a, b) = bell(mut v, c)
+                xl = a
+                xr = b
+            } else if v.kind == K_WIND {
+                xl = wind(mut v, c)
+                xr = xl
+            } else if v.kind == K_BRASS || v.kind == K_REED {
+                xl = if i < VOICES { horn(mut v, c, mut fx, MEM + i * VM) } else { 0.0 }
+                xr = xl
+            } else if v.kind == K_PIANO || v.kind == K_CYM || v.kind == K_SKIN {
+                if i < VOICES {
+                    let (a, b) = struck(mut v, c, mut fx, MEM + i * VM)
+                    xl = a
+                    xr = b
+                }
+            } else if v.kind == K_BRUSH {
+                let (a, b) = brush(mut v, c)
+                xl = a
+                xr = b
+            } else if v.kind == K_CLIP {
+                let (a, b) = clip(mut v, c, smp)
+                xl = a
+                xr = b
+            } else if v.kind >= K_SUPER {
+                if i >= VOICES { v.live = 0u32 }
+                else if v.kind == K_SUPER { let (a, b) = stack(mut v, c, mut fx, MEM + i * VM); xl = a; xr = b }
+                else if v.kind == K_MONO { xl = mono(mut v, c, mut fx, MEM + i * VM); xr = xl }
+                else if v.kind == K_GROWL { xl = growl(mut v, c, mut fx, MEM + i * VM, eighth); xr = xl }
+                else if v.kind == K_FM { let (a, b) = fm(mut v, c, mut fx, MEM + i * VM); xl = a; xr = b }
+                else if v.kind == K_BOX {
+                    xl = tick(mut v, c) * v.vel
+                    if v.rel == 1u32 { v.vel = v.vel * 0.996 }
+                    xr = xl
+                    if v.env * v.vel < 0.0004 { v.live = 0u32 }
+                }
+                else { let (a, b) = sweep(mut v, c); xl = a; xr = b }
+            } else if v.kind == K_ORGAN {
+                xl = organ(mut v, c)
+                xr = xl
+            } else { v.live = 0u32 }
+            v.age += 1.0
+            vs[i] = v
+            bl[ci] += xl
+            br[ci] += xr
+        }
+        for ci in 0..nt {
+            let xl = bl[ci]
+            let xr = br[ci]
+            let c = chans[ci]
+            if racked[ci] {
+                let (a, b) = rack(mut fx, fxs, RACK + ci * STAGES * STATE, CAB + ci * BODY, CHO + ci * STAGES * LINES, xl, xr, c, cab[ci], eighth, beat, w)
+                xl = a
+                xr = b
+            }
+            let duckable = if is_drum(c.kind) || c.kind == K_CLIP { 1.0 } else { 1.0 - ck.duck * duck * (1.0 - fresh[ci]) }
+            let ol = xl * gl[ci] * 1.4 * duckable
+            let or = xr * gr[ci] * 1.4 * duckable
+            l += ol
+            r += or
+            let mx = (ol + or) * 0.5
+            sr += mx * c.rev
+            sd += mx * c.dly
+            let ab = std.f32.abs(ol) + std.f32.abs(or)
+            if ab > peak[ci] { peak[ci] = ab }
+        }
+
+        // Ping-pong delay, a dotted eighth apart.
+        let rd = (w + DLY_N - dt_len) % DLY_N
+        let dl = fx[DLY + rd]
+        let dr = fx[DLY + DLY_N + rd]
+        fx[FXS + S_DLP] += 0.35 * (dl - fx[FXS + S_DLP])
+        fx[FXS + S_DLP + 1] += 0.35 * (dr - fx[FXS + S_DLP + 1])
+        fx[DLY + w] = soft(sd + fx[FXS + S_DLP + 1] * ck.dfb)
+        fx[DLY + DLY_N + w] = soft(fx[FXS + S_DLP] * (0.35 + ck.dfb * 0.6))
+        l += dl * 0.9
+        r += dr * 0.9
+
+        // Eight-line feedback delay network for the room.
+        let lens: [u64; 8] = [1553, 1949, 2383, 2797, 3319, 3761, 4273, 4877]
+        let tap: [f32; 8] = [0.0; 8]
+        let sum: f32 = 0.0
+        for i in 0..8 {
+            let p = (w + REV_N * 8 - lens[i]) % REV_N
+            let y = fx[REV + i * REV_N + p]
+            let o = FXS + S_REV_LP + i
+            fx[o] += (0.75 - ck.rsize * 0.35) * (y - fx[o])
+            tap[i] = fx[o] * fb
+            sum += tap[i]
+        }
+        let input = sr + (dl + dr) * 0.12
+        let wp = w % REV_N
+        for i in 0..8 {
+            let sgn = if i % 2 == 0 { 0.35 } else { -0.35 }
+            fx[REV + i * REV_N + wp] = soft(input * sgn + tap[i] - sum * 0.25)
+        }
+        l += (tap[0] + tap[2] - tap[5] + tap[7]) * 0.75
+        r += (tap[1] - tap[3] + tap[4] + tap[6]) * 0.75
+
+        // The mix filter, the hand on a DJ's mixer.
+        let goal = clamp(fx[FXS + S_SWEEP] + punch_filter(fx), -1.0, 1.0)
+        let at = fx[FXS + S_SWEEP + 1]
+        at += (goal - at) * 0.0004
+        fx[FXS + S_SWEEP + 1] = at
+        if at > 0.004 || at < -0.004 {
+            let g = step_for(if at > 0.0 { 17000.0 * std.f32.exp2(-7.0 * at) } else { 22.0 * std.f32.exp2(-6.0 * at) })
+            let (lb, ll) = filt(mut fx, FXS + S_SWEEP + 2, l, g, 1.05)
+            let (rb, rl) = filt(mut fx, FXS + S_SWEEP + 4, r, g, 1.05)
+            // Close to open it blends in, so that it never clicks.
+            let wet = std.num.min(std.f32.abs(at) * 12.0, 1.0)
+            l += ((if at > 0.0 { ll } else { l - lb * 1.05 - ll }) - l) * wet
+            r += ((if at > 0.0 { rl } else { r - rb * 1.05 - rl }) - r) * wet
+        }
+
+        // The colour of the whole mix.
+        if mixed {
+            let (a, b) = rack(mut fx, fxs, RACK + TRACKS * STAGES * STATE, CAB + TRACKS * BODY, CHO + TRACKS * STAGES * LINES, l * 0.7, r * 0.7, whole, 0.1, eighth, beat, w)
+            l = a * 1.4286
+            r = b * 1.4286
+        }
+
+        // What is played on the pads.
+        let (pl, pr) = punch(mut fx, l, r, tick_smp * 24.0, beat)
+        l = pl
+        r = pr
+
+        // Master: a fast peak limiter and a soft ceiling.
+        l = l * ck.master * 1.25
+        r = r * ck.master * 1.25
+        let pk = std.f32.abs(l) + std.f32.abs(r)
+        let want = if pk > 1.7 { 1.7 / pk } else { 1.0 }
+        let red = fx[FXS + S_GAIN]
+        let cur = 1.0 - red
+        let next = if want < cur { cur + (want - cur) * 0.05 } else { cur + (want - cur) * 0.00012 }
+        fx[FXS + S_GAIN] = 1.0 - next
+        let fl = soft(l * next)
+        let fr = soft(r * next)
+        out[n * 2] = fl
+        out[n * 2 + 1] = fr
+        let al = std.f32.abs(fl)
+        let ar = std.f32.abs(fr)
+        if al > meter[TRACKS] { meter[TRACKS] = al }
+        if ar > meter[TRACKS + 1] { meter[TRACKS + 1] = ar }
+        if scope.len > 0 { scope[w % scope.len] = (fl + fr) * 0.5 }
+    }
+    for c in 0..nt { if peak[c] > meter[c] { meter[c] = peak[c] } }
+}
+
+/// The shared write position of the delay lines, kept as an exact float in `fx`.
+priv fn head(mut fx: [f32]) -> f32 {
+    let p = fx[FXS + S_SMOOTH]
+    fx[FXS + S_SMOOTH] = if p >= 65535.0 { 0.0 } else { p + 1.0 }
+    p
+}
+
+/// Index of the first note at or after `tick`.
+priv fn seek(song: [Ev], tick: f64) -> u32 {
+    let lo: u64 = 0
+    let hi = song.len
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if song[mid].at.to_f64() < tick { lo = mid + 1 } else { hi = mid }
+    }
+    lo.to_u32()
+}
+
+/// How far one sample moves through the song, in ticks.
+@inline
+priv fn step_of(ck: Clock) -> f64 { (ck.bpm * ck.pace).to_f64() * 96.0 / (60.0 * 48000.0) }
+
+/// Where the last sweep event before `cursor` left the mix filter.
+priv fn sweep_at(song: [Ev], cursor: u32) -> f32 {
+    let i = std.num.min(cursor.to_u64(), song.len)
+    while i > 0 { i -= 1; if song[i].ch == SWEEP { return song[i].vel } }
+    0.0
+}
+
+/// The pace set by the last tempo event before `cursor`.
+priv fn pace_at(song: [Ev], cursor: u32) -> f32 {
+    let i = std.num.min(cursor.to_u64(), song.len)
+    while i > 0 { i -= 1; if song[i].ch == TEMPO { return song[i].vel } }
+    1.0
+}

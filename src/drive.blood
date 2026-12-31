@@ -1,0 +1,178 @@
+/// Plays a list of clicks and drags into the app without a window on screen, for testing.
+/// Set SEAHAWK_SCRIPT to a file with one step per line; `shot name.png` saves what the window shows.
+namespace seahawk
+
+pub struct Script {
+    pub lines: Vec<str> = []
+    pub at: u64 = 0
+    pub wait: u32 = 0u32
+    pub shot: str = ""
+    /// Keys to send through the window itself, as (kind of event, modifiers, code).
+    pub keys: Vec<(u32, u32, i32)> = []
+}
+
+pub fn Script.load(text: str) -> Script {
+    let v: Vec<str> = []
+    for l in text.split("\n") { if l.trim().len() > 0 { v.push(l.trim()) } }
+    Script { lines: move v }
+}
+
+fn number(s: str) -> f32 { (std.num.parse_f64(s) ?? 0.0).to_f32() }
+
+/// Runs the next step. Returns false when the script is over.
+pub fn Script.step(mut d: Script, mut s: App) -> bool needs { Mac, std.sys.Fs, std.sys.Stdio } {
+    d.shot = ""
+    d.keys.clear()
+    if d.wait > 0u32 { d.wait -= 1u32; return true }
+    if d.at >= d.lines.len() { return false }
+    let line = d.lines[d.at].clone()
+    let w: Vec<str> = []
+    for p in line.split(" ") { w.push(p.clone()) }
+    let x = if w.len() > 2 { number(w[1]) } else { 0.0 }
+    let y = if w.len() > 2 { number(w[2]) } else { 0.0 }
+    // "idle" holds until background work is finished.
+    if w[0] == "idle" && (s.ai_job != 0u32) { return true }
+    d.at += 1
+    let rest = if line.len() > w[0].len() { line[w[0].len() + 1..line.len()] } else { "" }
+    if w[0] == "wait" { d.wait = number(rest).to_u32() / 16u32 }
+    else if w[0] == "click" { s.on(.Down { x, y, right: false, clicks: 1u32, shift: false }); s.on(.Up) }
+    else if w[0] == "right" { s.on(.Down { x, y, right: true, clicks: 1u32, shift: false }); s.on(.Up) }
+    else if w[0] == "down" { s.on(.Down { x, y, right: false, clicks: 1u32, shift: false }) }
+    else if w[0] == "move" { s.on(.Move { x, y }) }
+    else if w[0] == "up" { s.on(.Up) }
+    else if w[0] == "typed" { s.on(.PenText(rest.clone())) }
+    else if w[0] == "press" { d.keys.push((ui.engine.EV_KEY, if w.len() > 2 { number(w[2]).to_u32() } else { 0u32 }, number(w[1]).to_i32())) }
+    else if w[0] == "pen" { std.sys.Stdio.eprintln("$rest: more \"${s.more}\" typing ${s.typing} \"${s.wish.replace("\n", "/")}\" caret ${s.pen.selection.anchor} ${s.pen.selection.caret} lines ${s.flow.lines.len()} on ${s.pen_on} playing ${s.playing} talk ${s.talk.len()}") }
+    else if w[0] == "wish" { s.on(.Wish(rest.clone())) }
+    else if w[0] == "double" { for c in 1..3u32 { s.on(.Down { x, y, right: false, clicks: c, shift: false }); s.on(.Up) } }
+    else if w[0] == "wheel" || w[0] == "zoom" { s.on(.Wheel { x, y, dx: if w.len() > 3 { number(w[3]) } else { 0.0 }, dy: if w.len() > 4 { number(w[4]) } else { 0.0 }, zoom: w[0] == "zoom" }) }
+    else if w[0] == "chords" { s.on(.Chords(rest.clone())) }
+    else if w[0] == "levels" { let out = rest.clone(); for i in 0..s.song.tracks.len() { out.push(" ${s.song.tracks[i].name}=${s.levels[i]}") }; std.sys.Stdio.eprintln(out) }
+    else if w[0] == "own" { s.on(.Own(rest.clone())) }
+    else if w[0] == "idea" { s.on(.Do(.Idea { lead: rest.starts_with("lead"), i: number(w[2]).to_u32() })) }
+    else if w[0] == "option" { s.on(.Option(rest.clone())) }
+    else if w[0] == "name" { s.on(.Name(rest.clone())) }
+    else if w[0] == "fold" { s.on(.Do(.Fold)) }
+    else if w[0] == "demo" { s.on(.Do(.Demo)) }
+    else if w[0] == "load" { std.sys.Stdio.eprintln("load ${s.load(rest)}") }
+    else if w[0] == "write" { let _: Option<()> = try std.sys.write_text(rest, s.song.file()) }
+    else if w[0] == "add" { for _ in 0..number(rest).to_u32() { s.on(.Do(.Twin)) } }
+    else if w[0] == "sonic" { s.on(.Sonic(rest.clone())); s.on(.Enter) }
+    else if w[0] == "effect" { s.on(.FxWish(rest.clone())); s.on(.Enter) }
+    else if w[0] == "more" { s.on(.More(rest.clone())); s.on(.Enter) }
+    else if w[0] == "globe" { s.on(.Do(.Globe { i: number(rest).to_u32() })) }
+    else if w[0] == "take" { s.on(.Do(.TakePlay { i: number(rest).to_u32() })) }
+    else if w[0] == "use" { s.on(.Do(.TakePick { i: number(rest).to_u32() })) }
+    else if w[0] == "stock" { s.on(.Do(.Stock { i: number(rest).to_u32() })) }
+    else if w[0] == "stocks" { s.on(.Do(.Stocks)) }
+    else if w[0] == "pick" { s.on(.Do(.Pick { tr: number(rest).to_u32() })) }
+    else if w[0] == "new" { s.on(.Do(.New)) }
+    else if w[0] == "empty" { s.on(.Do(.StartEmpty)) }
+    else if w[0] == "start" { s.on(.More(rest.clone())); s.on(.Enter) }
+    else if w[0] == "step" { s.on(.Do(.WayGo { step: number(rest).to_u32() })) }
+    else if w[0] == "way" { s.on(.Do(.WaySet { which: number(w[1]).to_u32(), i: number(w[2]).to_u32() })) }
+    else if w[0] == "form" { s.on(.Do(.FormPick { i: number(rest).to_u32() })) }
+    else if w[0] == "build" { s.on(.Do(.WayBuild)) }
+    else if w[0] == "set" { let g = s.song; let secs = ""; for q in g.sections { secs.push("${q.bar + 1u32} ${q.name}, ") }; std.sys.Stdio.eprintln("$rest: step ${s.step()} bpm ${g.bpm} swing ${g.swing} lay ${g.lay} loose ${g.loose} key ${g.root} ${g.scale} duck ${g.duck} echo ${g.echo} room ${g.room} looks ${g.looks.len()} | $secs") }
+    else if w[0] == "wizard" { s.on(.Do(.Wizard)) }
+    else if w[0] == "pad" { s.pad_down(number(rest).to_u32()) }
+    else if w[0] == "unpad" { s.pad_up(number(rest).to_u32()) }
+    else if w[0] == "alone" { s.on(.Do(.Alone { i: number(rest).to_u32() })) }
+    else if w[0] == "arm" { s.on(.Do(.Arm)) }
+    else if w[0] == "tap" { s.on(.Do(.Tap)) }
+    else if w[0] == "follow" { s.on(.Do(.Follow)) }
+    else if w[0] == "others" { s.on(.Do(.IdeaMore)) }
+    else if w[0] == "spark" { s.on(.Do(.Spark { i: number(rest).to_u32() })) }
+    else if w[0] == "swap" { s.on(.Do(.IdeaBuild)) }
+    else if w[0] == "close" { s.on(.Do(.IdeaDone)) }
+    else if w[0] == "other" { s.on(.Do(.Sparks)) }
+    else if w[0] == "sparks" { for q in s.sparks { std.sys.Stdio.eprintln("spark ${q.title} | ${q.why} | ${q.from} ${q.to}") } }
+    else if w[0] == "live" {
+        std.sys.Stdio.eprintln("$rest: rec ${s.rec} bpm ${s.song.bpm} lanes ${s.lanes()} moves ${s.song.moves} line ${energy_words(s.song.energy)}")
+        for c in s.song.clips { std.sys.Stdio.eprintln("  clip ${c.id} ${c.name} ${c.secs} s, packed ${c.data.len()}, bank ${Mac.bank_len(c.id)}") }
+        for n in s.song.notes { if n.key >= CLIP { std.sys.Stdio.eprintln("  at bar ${n.bar + 1u32} on ${s.song.tracks[n.ch.to_u64()].name}") } }
+    }
+    else if w[0] == "pack" { let _: Option<()> = try std.sys.write_text(rest, s.packed().file()) }
+    else if w[0] == "party" { s.on(.Do(.Party)) }
+    else if w[0] == "themes" { s.on(.Do(.Themes)) }
+    else if w[0] == "theme" { s.on(.Do(.Theme { i: number(rest).to_u32() })) }
+    else if w[0] == "undo" { s.on(.Do(.Undo)) }
+    else if w[0] == "setup" { s.on(.Do(.Setup)) }
+    else if w[0] == "lock" { s.lock = rest.clone(); s.ai_ns = std.perf.now_ns() }
+    else if w[0] == "ideas" { s.on(.Do(.IdeaOpen)) }
+    else if w[0] == "aside" { s.on(.Aside(rest.clone())) }
+    else if w[0] == "enter" { s.on(.Enter) }
+    else if w[0] == "space" { s.on(.Do(.Play)) }
+    else if w[0] == "tool" { s.tool = number(rest).to_u32() }
+    else if w[0] == "talk" { for t in s.talk { std.sys.Stdio.eprintln("${if t.me { "me" } else { "ai" }} [${t.about}] ${t.text}") } }
+    else if w[0] == "shot" { d.shot = rest.clone() }
+    else if w[0] == "answer" {
+        // Runs steps as if the AI had sent them.
+        let r: Option<str> = try s.song.apply(Scope {}, rest, 5u32)
+        if r.is_none() { std.sys.Stdio.eprintln("bad answer") }
+        s.changed()
+        s.send()
+    }
+    else if w[0] == "tab" { s.on(.Do(.Tab { i: number(rest).to_u32() })) }
+    else if w[0] == "lint" { s.scene.lint(rest, s.vw, s.vh) }
+    else if w[0] == "fresh" { s.song = Song.fresh(); s.changed() }
+    else if w[0] == "key" { s.on(if rest == "esc" { .Escape } else { .Enter }) }
+    else if w[0] == "offer" {
+        let k = number(rest).to_u32()
+        s.ai_scope = if k == PICK_SONG { Scope { offer: k } } else { Scope { t0: s.tr, t1: s.tr, all: false, firm: true, offer: k } }
+        s.asked_scope = s.ai_scope.clone()
+        s.asked = "test"
+    }
+    else if w[0] == "takes" { let from = rest.clone(); let _: Option<()> = try std.sys.write_text(std.path.join(s.dir, "answer.txt"), std.sys.Fs.read_text(from) ?? ""); s.ai_done(true) }
+    else if w[0] == "export" { let _ = s.bounce(rest) }
+    else if w[0] == "say" {
+        let per: str = ""
+        for t in 0..s.song.tracks.len().to_u32() { let n: u64 = 0; for k in s.song.notes { if k.ch == t { n += 1 } }; per.push("$n ") }
+        std.sys.Stdio.eprintln("$rest | ${s.status} | bars ${s.song.used()} notes $per| view ${s.left} ${s.zoom} sel ${s.sel_from} ${s.sel_to} whole ${s.whole} playing ${s.playing} | feels ${s.song.feels.len()} chords ${s.song.changes.len()} channels ${s.song.tracks.len()} | tick ${s.tick.to_i64()} level ${s.level} | audio load ${Mac.load_ppm()} ppm")
+    }
+    true
+}
+
+/// Reports text that runs into other text, or sticks out of the button or window it is in.
+fn Scene.lint(o: Scene, at: str, vw: f32, vh: f32) needs { std.sys.Stdio } {
+    let boxes: Vec<(f32, f32, f32, f32)> = []
+    let bad: u64 = 0
+    for l in o.labels {
+        let tw = std.num.min(text_w(l.text, l.size), l.w)
+        let x = if l.align == 1u8 { l.x + (l.w - tw) * 0.5 } else if l.align == 2u8 { l.x + l.w - tw } else { l.x }
+        if text_w(l.text, l.size) > l.w + 1.0 { bad += 1; std.sys.Stdio.eprintln("  $at: \"${l.text}\" is wider than its room") }
+        if x < 0.0 || x + tw > vw || l.y < 0.0 || l.y + l.size > vh { bad += 1; std.sys.Stdio.eprintln("  $at: \"${l.text}\" leaves the window") }
+        if x < LIGHTS && l.y < LIGHTS_H { bad += 1; std.sys.Stdio.eprintln("  $at: \"${l.text}\" is under the Mac's window buttons") }
+        boxes.push((x, l.y + l.size * 0.2, tw, l.size))
+    }
+    for i in 0..boxes.len() {
+        let a = boxes[i]
+        for j in i + 1..boxes.len() {
+            if i < o.under_l && j >= o.under_l { break }
+            let b = boxes[j]
+            if a.0 + 1.0 < b.0 + b.2 && b.0 + 1.0 < a.0 + a.2 && a.1 + 1.0 < b.1 + b.3 && b.1 + 1.0 < a.1 + a.3 { bad += 1; std.sys.Stdio.eprintln("  $at: \"${o.labels[i].text}\" runs into \"${o.labels[j].text}\"") }
+        }
+        for q in 0..o.insts.len() {
+            if (q < o.under_i) != (i < o.under_l) { continue }
+            let n = o.insts[q]
+            if n.kind != K_BUTTON && n.kind != K_KNOB { continue }
+            let meets = a.0 + 1.0 < n.x + n.w && n.x + 1.0 < a.0 + a.2 && a.1 + 1.0 < n.y + n.h && n.y + 1.0 < a.1 + a.3
+            let holds = a.0 + 0.5 >= n.x && a.0 + a.2 <= n.x + n.w + 0.5 && a.1 >= n.y - 1.0 && a.1 + a.3 <= n.y + n.h + 1.0
+            if meets && !holds { bad += 1; std.sys.Stdio.eprintln("  $at: \"${o.labels[i].text}\" crosses the edge of a control") }
+        }
+    }
+    let m = o.insts.len()
+    for i in 0..m {
+        let a = o.insts[i]
+        if a.kind != K_BUTTON && a.kind != K_KNOB { continue }
+        if a.x < LIGHTS && a.y < LIGHTS_H { bad += 1; std.sys.Stdio.eprintln("  $at: a control is under the Mac's window buttons") }
+        if a.x < 0.0 || a.y < 0.0 || a.x + a.w > vw || a.y + a.h > vh { bad += 1; std.sys.Stdio.eprintln("  $at: a control leaves the window") }
+        for j in i + 1..m {
+            if i < o.under_i && j >= o.under_i { break }
+            let b = o.insts[j]
+            if b.kind != K_BUTTON && b.kind != K_KNOB { continue }
+            if a.x + 0.5 < b.x + b.w && b.x + 0.5 < a.x + a.w && a.y + 0.5 < b.y + b.h && b.y + 0.5 < a.y + a.h { bad += 1; std.sys.Stdio.eprintln("  $at: controls overlap near ${b.x.to_i32()}, ${b.y.to_i32()}") }
+        }
+    }
+    std.sys.Stdio.eprintln("lint $at: $bad")
+}

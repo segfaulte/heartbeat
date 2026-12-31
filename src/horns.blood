@@ -1,0 +1,300 @@
+/// Horns, piano, organ, cymbals, brushes and skins. Like the other instruments, each works on one
+/// voice for one sample and allocates nothing. `m` is where the voice's own memory starts in `fx`.
+namespace seahawk.dsp
+
+/// Cells of memory per voice, and the most partials a struck sound rings with.
+pub const VM: u64 = 256
+const PARTS: u64 = 48
+/// Where partials keep their turn and decay per sample, after the 96 cells of their state.
+const TURN: u64 = 96
+const LOSS: u64 = 144
+const EXTRA: u64 = 192
+
+/// How a note is played: 0 plain, then these.
+pub const A_FALL: u32 = 1u32
+pub const A_SCOOP: u32 = 2u32
+pub const A_DOIT: u32 = 3u32
+pub const A_SHAKE: u32 = 4u32
+pub const A_GROWL: u32 = 5u32
+
+pub fn is_drum(kind: u32) -> bool { kind < 4u32 || (kind >= K_CYM && kind <= K_SKIN) || kind == K_BOX }
+pub fn is_horn(kind: u32) -> bool { kind == K_BRASS || kind == K_REED }
+
+/// Brass and reeds. The tone is a series of harmonics that fall off evenly per hertz; blowing harder
+/// makes the fall gentler, which is what turns a warm horn into a blazing one.
+/// Brass knobs: bright, breath, bite, vibrato, scoop, growl, mute, size.
+/// Reed knobs: bright, breath, bite, vibrato, scoop, growl, hollow, size.
+@inline
+fn horn(mut v: Voice, c: Chan, mut fx: [f32], m: u64) -> f32 {
+    let brass = v.kind == K_BRASS
+    let n = v.age.to_u32()
+    let t = v.age / SR
+    if v.age >= v.gate { v.rel = 1u32 }
+    let art = v.slot
+    if n % 16u32 == 0u32 {
+        // Pitch: the note is reached from below, wanders a few cents, and warms into vibrato.
+        let drift = rnd(mut v.seed)
+        v.ph2 += (drift * 5.0 - v.ph2) * 0.02
+        let ready = clamp((t - 0.26) / 0.32, 0.0, 1.0)
+        v.ph1 = wrap1(v.ph1 + 16.0 * (5.1 + (if brass { 0.3 } else { 0.0 })) / SR)
+        let wave = std.f32.sin(v.ph1 * 6.2831853)
+        let slurred = v.ph3 < 0.9995 || v.ph3 > 1.0005
+        let under = if slurred { 0.0 } else { (14.0 + c.p4 * 150.0) * std.f32.exp(-t / (0.022 + c.p4 * 0.05)) }
+        if art == A_SCOOP { under += 190.0 * std.f32.exp(-t / 0.085) }
+        let cents = v.ph2 + wave * c.p3 * c.p3 * 62.0 * ready - under
+        if art == A_SHAKE { cents += (if std.f32.sin(6.2831853 * 6.6 * t) > 0.0 { 260.0 } else { 0.0 }) * clamp((t - 0.09) * 12.0, 0.0, 1.0) }
+        if v.rel == 1u32 && (art == A_FALL || art == A_DOIT) {
+            v.pos += 16.0 / SR
+            cents += (if art == A_FALL { -2600.0 } else { 2100.0 }) * v.pos * (0.6 + v.pos * 3.0)
+        }
+        v.ph3 += (1.0 - v.ph3) * 0.028
+        let hz = v.hz * v.ph3 * std.f32.exp2(cents / 1200.0)
+        fx[m + 1] = hz / SR
+        // Strength: a bite at the start, then a long breath that leans in a little.
+        let push = v.vel * (0.78 + 0.5 * c.p2 * std.f32.exp(-t / 0.055) + 0.14 * clamp(t / 1.6, 0.0, 1.0)) + wave * c.p3 * 0.05 * ready
+        if v.rel == 1u32 { push = push * 0.7 }
+        v.fenv += (push - v.fenv) * (if t < 0.12 { 0.05 + c.p2 * 0.06 } else { 0.03 })
+        let small = if brass { 0.25 } else { 0.4 }
+        let f0 = (240.0 + c.p0 * c.p0 * 3900.0) * std.f32.exp2((v.fenv - 0.6) * (if brass { 2.7 } else { 1.7 }) - (c.p7 - small) * 1.7)
+        // Harmonics near the top of hearing stay silent, so high notes never turn harsh.
+        fx[m + 2] = std.num.min(std.f32.exp(-hz / f0), std.f32.exp(-5.5 * hz / 24000.0))
+        // The bell and the body. Bigger horns speak lower.
+        let bell = (if brass { 1500.0 } else { 1250.0 }) * std.f32.exp2(-c.p7 * 3.0)
+        fx[m + 3] = 1.0 - std.f32.exp(-6.2831853 * bell / SR)
+        fx[m + 4] = 3.14159265 * bell * (if brass { 1.45 } else { 1.0 }) / SR
+        fx[m + 5] = 3.14159265 * std.num.min(bell * (if brass { 2.9 } else { 2.35 }), 5200.0) / SR
+    }
+    if v.rel == 0u32 {
+        let rise = 0.009 + (1.0 - c.p2) * (1.0 - c.p2) * 0.11
+        v.env += (1.02 - v.env) * (3.0 / (rise * SR))
+        if v.env > 1.0 { v.env = 1.0 }
+    } else { v.env = v.env * fall(if art == A_FALL || art == A_DOIT { 0.5 } else if brass { 0.13 } else { 0.1 }) }
+    v.ph0 = wrap1(v.ph0 + fx[m + 1])
+    let a = fx[m + 6] + (fx[m + 2] - fx[m + 6]) * 0.01
+    fx[m + 6] = a
+    let s = std.f32.sin(v.ph0 * 6.2831853)
+    let co = std.f32.cos(v.ph0 * 6.2831853)
+    let tone = s / (1.0 - 2.0 * a * co + a * a) * std.f32.sqrt(1.0 - a * a)
+    if !brass && c.p6 > 0.01 {
+        // A closed pipe such as a clarinet sounds every other harmonic.
+        let b = a * a
+        let odd = s * (1.0 + b) / (1.0 - 2.0 * b * (2.0 * co * co - 1.0) + b * b) * std.f32.sqrt(1.0 - b * b)
+        tone += (odd - tone) * c.p6
+    }
+    let rough = (if c.p5 > 0.0 { c.p5 * clamp(v.fenv * 1.6 - 0.35, 0.0, 1.0) } else { 0.0 }) + (if art == A_GROWL { 0.8 } else { 0.0 })
+    if rough > 0.0 {
+        fx[m + 7] = wrap1(fx[m + 7] + fx[m + 1] * 0.31 + 24.0 / SR)
+        tone = tone * (1.0 - 0.5 * std.num.min(rough, 1.0) * (0.5 + 0.5 * std.f32.sin(fx[m + 7] * 6.2831853)))
+    }
+    // Air: a puff as the note starts, then a breath that follows the reed.
+    let air = rnd(mut v.seed) * c.p1 * (0.1 + 0.65 * std.f32.exp(-t / 0.028)) * (0.65 - 0.35 * co)
+    fx[m + 8] += 0.35 * (air - fx[m + 8])
+    let x = tone * 0.62 + fx[m + 8]
+    v.z0 += fx[m + 3] * (x - v.z0)
+    let high = x - v.z0
+    let (b1, _) = filt(mut fx, m + 10, x, fx[m + 4], 0.75)
+    let (b2, _) = filt(mut fx, m + 12, x, fx[m + 5], 0.6)
+    let out = if brass { x * 0.42 + high * 0.55 + b1 * 0.5 + b2 * 0.16 } else { x * 0.5 + high * 0.22 + b1 * 0.62 + b2 * 0.34 }
+    if brass && c.p6 > 0.02 {
+        // A cup softens and boxes in the sound; past halfway it turns into the thin buzz of a harmon.
+        let cup = std.num.min(c.p6 * 2.0, 1.0)
+        let harmon = clamp(c.p6 * 2.0 - 1.0, 0.0, 1.0)
+        let (k1, low) = filt(mut fx, m + 14, out, 0.062, 0.5)
+        let boxed = low * 0.75 + k1 * 0.55
+        let (h1, _) = filt(mut fx, m + 16, out, 0.106, 0.26)
+        let (h2, _) = filt(mut fx, m + 18, out, 0.2, 0.3)
+        v.z1 += 0.11 * (out - v.z1)
+        let thin = h1 * 0.2 + h2 * 0.3 + (out - v.z1) * 0.34
+        out = out + (boxed - out) * cup
+        out = out + (thin * 1.25 - out) * harmon
+    }
+    if v.rel == 1u32 && v.env < 0.0006 { v.live = 0u32 }
+    out * v.env * (0.3 + 0.7 * v.vel) * 0.5
+}
+
+/// One partial: how fast it turns, how strong it starts and how many seconds it rings.
+fn tune_part(mut fx: [f32], m: u64, i: u64, hz: f32, ring: f32) {
+    fx[m + TURN + i] = 2.0 * std.f32.sin(3.14159265 * std.num.min(hz, 21000.0) / SR)
+    fx[m + LOSS + i] = std.f32.exp(-6.9 / (std.num.max(ring, 0.004) * SR))
+}
+
+/// Sets a struck sound going, or strikes one that still rings. Runs once at the start of a note.
+fn strike(mut v: Voice, c: Chan, mut fx: [f32], m: u64, again: bool) {
+    if !again { for i in 0..VM { fx[m + i] = 0.0 } }
+    let hit = v.vel
+    if v.kind == K_PIANO {
+        // Strings are stiff, so their partials run sharp; two strings per note drift apart slowly.
+        let stiff = std.num.max(0.00026 * std.f32.exp2((v.key - 60.0) / 9.0), 0.00012)
+        let felt = 420.0 * std.f32.exp2(c.p0 * 2.6 + hit * 2.0 + (v.key - 60.0) / 40.0)
+        let ring = 5.6 * std.f32.exp2((60.0 - v.key) / 17.0) * (0.25 + c.p1 * 1.5)
+        let at: u64 = 0
+        let sum: f32 = 0.0
+        for k in 1..27u64 {
+            let q = k.to_f32()
+            let hz = v.hz * q * std.f32.sqrt(1.0 + stiff * q * q)
+            if hz > 11000.0 || at + 2 > PARTS { break }
+            let level = std.f32.abs(std.f32.sin(q * 3.14159265 * 0.121)) + 0.06
+            level = level * std.f32.exp(-hz / felt * 0.55) / std.f32.sqrt(q) * (hz / (hz + 60.0)) * (0.75 + c.p2 * hz / 4200.0)
+            sum += level * level
+            let long = ring / (1.0 + 0.16 * (q - 1.0) + hz / 5200.0)
+            // The first string gives its sound away quickly, the second one keeps singing.
+            tune_part(mut fx, m, at, hz, long * 0.45)
+            fx[m + at * 2] = level
+            at += 1
+            if k < 10 {
+                tune_part(mut fx, m, at, hz * (1.0 + (0.00012 + c.p3 * c.p3 * 0.006) * (if k % 2 == 0 { 1.0 } else { 1.35 })), long * 1.5)
+                fx[m + at * 2] = level * 0.42
+                at += 1
+            }
+        }
+        let g = 0.9 / std.f32.sqrt(std.num.max(sum, 0.0001)) * (0.2 + 0.8 * hit) * hit
+        for i in 0..at { fx[m + i * 2] = fx[m + i * 2] * g }
+        fx[m + EXTRA] = at.to_f32()
+        fx[m + EXTRA + 1] = ring * 1.6
+    } else if v.kind == K_CYM {
+        // Many partials without a common note. The tip picks out the high ones, the cup the low ones.
+        let cup = v.key > 69.5 && v.key < 73.5
+        let crash = v.key > 73.5
+        let base = 1.0 * std.f32.exp2((c.p0 - 0.5) * 1.6)
+        let sd = 91u32
+        for i in 0..40u64 {
+            let r = rnd(mut sd)
+            let hz = 310.0 * base * std.f32.exp2((i.to_f32() + r * 0.45) / 40.0 * 5.0)
+            let long = (0.35 + c.p1 * 3.4) * (if crash { 1.2 } else { 1.0 }) / (1.0 + hz / 5200.0) * (0.8 + 0.35 * r)
+            tune_part(mut fx, m, i, hz, long)
+            let ping = std.f32.exp(-(hz / 3600.0 / base - 1.0) * (hz / 3600.0 / base - 1.0) * 3.0)
+            let level = if cup { if i % 7 == 3 { 0.34 } else { 0.03 } } else if crash { 0.085 } else { 0.03 + ping * c.p2 * 0.12 }
+            let sign = if i % 2 == 0 { 1.0 } else { -1.0 }
+            fx[m + i * 2] += level * 2.4 * sign * hit * hit * (0.9 + 0.3 * r)
+        }
+        fx[m + EXTRA] = 40.0
+        fx[m + EXTRA + 1] = 1.0 + c.p1 * 5.0
+        // The wash behind the stick: it swells for a moment, then falls away.
+        fx[m + EXTRA + 2] += hit * hit * c.p3 * (if crash { 1.5 } else if cup { 0.3 } else { 0.5 })
+        fx[m + EXTRA + 4] = hit * (if crash { 0.5 } else { c.p2 })
+    } else {
+        // A stretched skin: toms, congas, bongos and timpani, tuned by the key.
+        let ratios: [f32; 7] = [1.0, 1.51, 1.99, 2.44, 2.89, 3.6, 4.2]
+        for i in 0..7u64 {
+            let hz = v.hz * ratios[i] * std.f32.exp2((c.p0 - 0.5) * 2.0)
+            tune_part(mut fx, m, i, hz, (0.1 + c.p1 * 1.9) / (1.0 + i.to_f32() * (1.1 - c.p6 * 0.8)))
+            fx[m + i * 2] = hit * (if i == 0 { 0.62 } else { c.p2 * 0.42 / i.to_f32() })
+        }
+        fx[m + EXTRA] = 7.0
+        fx[m + EXTRA + 1] = 0.4 + c.p1 * 2.2
+        fx[m + EXTRA + 4] = hit
+    }
+}
+
+/// Lets the partials of a struck sound ring. Piano knobs: hammer, sustain, bright, detune, knock,
+/// release, width. Cymbal: tune, ring, ping, wash, bright, drive, rivets. Skin: tune, ring, slap,
+/// snap, noise, drive, tone.
+@inline
+fn struck(mut v: Voice, c: Chan, mut fx: [f32], m: u64) -> (f32, f32) {
+    let l: f32 = 0.0
+    let r: f32 = 0.0
+    let count = fx[m + EXTRA].to_u64()
+    for i in 0..std.num.min(count, PARTS) {
+        // A turning pair of numbers keeps exact pitch even for the lowest strings.
+        let e = fx[m + TURN + i]
+        let k = fx[m + LOSS + i]
+        let a = fx[m + i * 2]
+        let b = (fx[m + i * 2 + 1] + e * a) * k
+        a = (a - e * b) * k
+        fx[m + i * 2] = a
+        fx[m + i * 2 + 1] = b
+        if i % 2 == 0 { l += b } else { r += b }
+    }
+    let t = v.age / SR
+    let n = rnd(mut v.seed)
+    if v.age > fx[m + EXTRA + 1] * SR { v.live = 0u32 }
+    if v.kind == K_PIANO {
+        if v.age >= v.gate { v.rel = 1u32 }
+        // The top strings have no dampers.
+        if v.rel == 1u32 && v.key < 89.0 {
+            v.env = v.env * fall(0.1 + c.p5 * c.p5 * 3.0 + (if v.key < 45.0 { 0.12 } else { 0.0 }))
+            if v.env < 0.0004 { v.live = 0u32 }
+        }
+        v.z0 += 0.05 * (n - v.z0)
+        let knock = v.z0 * std.f32.exp(-t * 110.0) * c.p4 * v.vel * 0.8
+        let on = std.num.min(v.age / 50.0, 1.0)
+        let mid = (l + r) * 0.5
+        let w = 0.25 + c.p6 * 0.75
+        return (((mid + (l - mid) * w) * 0.92 + knock) * v.env * on, ((mid + (r - mid) * w) * 0.92 + knock) * v.env * on)
+    }
+    if v.kind == K_CYM {
+        // A key let go after being choked, never on its own.
+        if v.gate <= 0.0 { v.env = v.env * 0.9993 }
+        let swell = fx[m + EXTRA + 2]
+        fx[m + EXTRA + 3] += (swell - fx[m + EXTRA + 3]) * 0.0016
+        fx[m + EXTRA + 2] = swell * fall(0.25 + c.p1 * 2.6)
+        let g = 0.2 + (1.0 - c.p4) * 0.45
+        v.z0 += g * (n - v.z0)
+        let hiss = n - v.z0
+        // Rivets dance on the metal and keep it hissing.
+        let dance = if c.p6 > 0.0 { hiss * c.p6 * std.num.min(fx[m + EXTRA + 3] * 3.0, 1.0) * (if rnd(mut v.seed) > 0.72 { 0.5 } else { 0.08 }) } else { 0.0 }
+        let stick = hiss * std.f32.exp(-t * 420.0) * fx[m + EXTRA + 4] * 0.5
+        let x = hiss * fx[m + EXTRA + 3] * 0.8 + dance + stick * 1.6
+        let d = 1.0 + c.p5 * 3.0
+        if v.env < 0.0004 { v.live = 0u32 }
+        return (soft((l * 0.75 + r * 0.25 + x) * d) * v.env, soft((r * 0.75 + l * 0.25 + x) * d) * v.env)
+    }
+    v.z0 += (0.12 + c.p3 * 0.6) * (n - v.z0)
+    let slap = v.z0 * std.f32.exp(-t * (190.0 - c.p4 * 120.0)) * c.p4 * fx[m + EXTRA + 4] * 0.8
+    let x = soft((l + r + slap) * (1.0 + c.p5 * 3.0))
+    (x, x)
+}
+
+/// Wire brushes on a snare. Short notes tap, notes longer than an eighth stir around the head.
+/// Knobs: tone, tap, stir, body, wires, drive.
+@inline
+fn brush(mut v: Voice, c: Chan) -> (f32, f32) {
+    let t = v.age / SR
+    let n = rnd(mut v.seed)
+    if v.slot == 1u32 {
+        let p = clamp(v.age / std.num.max(v.gate, 1.0), 0.0, 1.0)
+        let s = std.f32.sin(p * 3.14159265)
+        if v.age >= v.gate { v.live = 0u32 }
+        // The pressure of the hand moves the colour as well as the loudness.
+        let g = 0.1 + c.p0 * 0.3 + s * 0.12
+        v.z0 += g * (n - v.z0)
+        v.z1 += 0.07 * (v.z0 - v.z1)
+        let x = (v.z0 - v.z1) * s * (0.35 + 0.65 * s) * v.vel * (0.25 + c.p2 * 0.9)
+        let pan = std.f32.cos(p * 6.2831853) * 0.35
+        return (x * (1.0 - pan), x * (1.0 + pan))
+    }
+    v.env = v.env * fall(0.05 + c.p4 * 0.22)
+    v.ph0 = wrap1(v.ph0 + 178.0 / SR)
+    let g = 0.16 + c.p0 * 0.5
+    v.z0 += g * (n - v.z0)
+    v.z1 += 0.09 * (v.z0 - v.z1)
+    // Many wires land one after another, so the hit is soft at the edge.
+    let edge = std.num.min(t / 0.004, 1.0)
+    let x = (v.z0 - v.z1) * v.env * (0.5 + c.p1 * 1.4) + std.f32.sin(v.ph0 * 6.2831853) * std.f32.exp(-t * 32.0) * c.p3 * 0.4
+    if v.env < 0.0004 { v.live = 0u32 }
+    let y = soft(x * edge * v.vel * (1.0 + c.p5 * 3.0)) * 1.1
+    (y, y)
+}
+
+/// A drawbar organ. Knobs: sub, body, reed, air, percussion, click, vibrato, release.
+@inline
+fn organ(mut v: Voice, c: Chan) -> f32 {
+    if v.age >= v.gate { v.rel = 1u32 }
+    let t = v.age / SR
+    if v.rel == 0u32 { v.env += (1.0 - v.env) * 0.006 } else { v.env = v.env * fall(0.02 + c.p7 * c.p7 * 1.5) }
+    v.ph1 = wrap1(v.ph1 + 6.4 / SR)
+    let bend = 1.0 + std.f32.sin(v.ph1 * 6.2831853) * c.p6 * 0.006
+    v.ph0 = wrap1(v.ph0 + v.hz * 0.5 * bend / SR)
+    let w = v.ph0 * 6.2831853
+    // Harmonics counted from the 16-foot wheel; the highest wheels stop before they turn shrill.
+    let h: [f32; 9] = [1.0, 3.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 16.0]
+    let g: [f32; 9] = [c.p0, c.p0 * 0.75, c.p1, c.p1 * 0.7, c.p2 * 0.7, c.p2 * 0.6, c.p3 * 0.35, c.p3 * 0.35, c.p3 * 0.55]
+    let x: f32 = 0.0
+    for i in 0..9u64 { if g[i] > 0.01 && v.hz * 0.5 * h[i] < 7000.0 { x += std.f32.sin(w * h[i]) * g[i] } }
+    x += std.f32.sin(w * 6.0) * c.p4 * std.f32.exp(-t * 9.0) * 1.3
+    let n = rnd(mut v.seed)
+    v.z0 += 0.3 * (n - v.z0)
+    let tap = (n - v.z0) * std.f32.exp(-t * 500.0) * c.p5 * 0.7
+    if v.rel == 1u32 && v.env < 0.0005 { v.live = 0u32 }
+    (x * 0.2 + tap) * v.env * (0.55 + 0.45 * v.vel)
+}

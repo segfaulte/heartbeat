@@ -1,0 +1,257 @@
+/// Live Recording: effects played by hand while the song runs, by click or by key. The pads work only while
+/// recording, and everything they do lands in the song in time, each effect on a track of its own.
+namespace seahawk
+
+/// The pads: name, the key that plays it, the effect it holds down (0 for a fill), how much, and its color.
+pub const PADS: [(str, str, u32, f32, u32); 12] = [
+    ("Stutter", "1", seahawk.dsp.P_STUTTER, 0.6, 0xF274B8u32)
+    ("Chop", "2", seahawk.dsp.P_CHOP, 1.0, 0xF274B8u32)
+    ("Crush", "3", seahawk.dsp.P_CRUSH, 1.0, 0xB08CFFu32)
+    ("Cut", "4", seahawk.dsp.P_CUT, 1.0, 0xB08CFFu32)
+    ("Muffle", "5", seahawk.dsp.P_FILTER, 0.85, 0x4FA9FFu32)
+    ("Thin", "6", seahawk.dsp.P_FILTER, -0.85, 0x4FA9FFu32)
+    ("Echo", "7", seahawk.dsp.P_ECHO, 1.0, 0x5CF2D6u32)
+    ("Tape", "8", seahawk.dsp.P_TAPE, 1.0, 0x5CF2D6u32)
+    ("Fill", "Q", 0u32, 0.0, 0xFFB454u32)
+    ("Roll", "W", 0u32, 0.0, 0xFFB454u32)
+    ("Riser", "E", 0u32, 0.0, 0xFF7A4Du32)
+    ("Impact", "R", 0u32, 0.0, 0xFF7A4Du32)
+]
+
+/// What each pad does, for the pointer resting on it.
+pub const PAD_TIPS: [str; 12] = [
+    "Hold: the last sixteenth repeats", "Hold: the sound opens and shuts in sixteenths", "Hold: everything turns rough and digital", "Hold: silence, for a break before a hit"
+    "Hold: only the lows get through", "Hold: the lows disappear", "Hold: the last moment echoes away. Let go to bring the music back", "Hold: the tape slows to a stop"
+    "A drum fill from here to the end of the bar", "A snare roll that grows to the end of the bar", "Noise that rises to the end of the next bar", "A boom with a wash of noise"
+]
+
+/// The name and color of an effect in the song.
+pub fn move_look(m: Move) -> (str, u32) {
+    for p in PADS { if p.2 == m.kind && (m.kind != seahawk.dsp.P_FILTER || (p.3 > 0.0) == (m.amount > 0.0)) { return (p.0.clone(), p.4) } }
+    ("Effect", 0x5CF2D6u32)
+}
+
+/// Starts the song where the chosen bars begin.
+fn App.roll_on(mut s: App) needs { Mac } {
+    s.playing = true
+    s.follow = true
+    s.show(s.sel_from)
+    s.play_seq += 1u32
+    s.tick = s.clock().tick
+    s.send()
+}
+
+/// Where the song is this very moment.
+fn App.now_tick(s: App) -> f64 needs { Mac } { if s.playing { std.num.max(Mac.tick(), 0.0) } else { s.tick } }
+
+pub fn App.pad_down(mut s: App, i: u32) needs { Mac } {
+    let k = i.to_u64()
+    if k >= PADS.len || s.pads[k] || s.lock.len() > 0 { return }
+    if !s.rec { s.note("Press Record first, then play the effects", false); return }
+    s.pads[k] = true
+    s.pad_from[k] = s.now_tick()
+    if k >= 8 { s.fill(i - 8u32); return }
+    // Two pads of one kind would fight over it, so the newer one wins.
+    for q in 0..8u64 { if q != k && s.pads[q] && PADS[q].2 == PADS[k].2 { s.pad_up(q.to_u32()) } }
+    Mac.note(seahawk.dsp.Ev { len: 0u32, ch: seahawk.dsp.PUNCH, key: PADS[k].2, vel: PADS[k].3, art: 1u32 })
+}
+
+pub fn App.pad_up(mut s: App, i: u32) needs { Mac } {
+    let k = i.to_u64()
+    if k >= PADS.len || !s.pads[k] { return }
+    s.pads[k] = false
+    if k >= 8 { return }
+    Mac.note(seahawk.dsp.Ev { len: 0u32, ch: seahawk.dsp.PUNCH, key: PADS[k].2, vel: 0.0, art: 1u32 })
+    if !s.rec { return }
+    // What was held becomes part of the song, on the nearest sixteenth.
+    let (_, end) = s.span()
+    let last = s.start_of(end).to_f64()
+    let from = std.f64.round(s.pad_from[k] / 24.0) * 24.0
+    let to = std.f64.round(s.now_tick() / 24.0) * 24.0
+    // The song came round to its start while the pad was down.
+    if to < from { to = last }
+    if from >= last { return }
+    let (bar, at) = bar_of(s.starts, from)
+    s.song.put_move(Move { bar, at: at.to_u32(), len: std.num.max(to - from, 24.0).to_u32(), kind: PADS[k].2, amount: PADS[k].3 })
+    s.rec_n += 1u32
+    s.changed()
+}
+
+/// Lets go of every pad, as when the window or the song changes.
+pub fn App.pads_off(mut s: App) needs { Mac } { for i in 0..PADS.len.to_u32() { s.pad_up(i) } }
+
+/// The effects that have a track in the song, or are being played into it, by the number of their pad.
+pub fn App.lanes(s: App) -> Vec<u32> {
+    let has: [bool; 8] = [false; 8]
+    for m in s.song.moves { has[lane_of(m)] = true }
+    if s.rec { for i in 0..8u64 { if s.pads[i] { has[i] = true } } }
+    let out: Vec<u32> = []
+    for i in 0..8u32 { if has[i.to_u64()] { out.push(i) } }
+    out
+}
+
+/// The pad that an effect in the song belongs to.
+pub fn lane_of(m: Move) -> u64 {
+    for i in 0..8u64 { if PADS[i].2 == m.kind && (m.kind != seahawk.dsp.P_FILTER || (PADS[i].3 > 0.0) == (m.amount > 0.0)) { return i } }
+    0
+}
+
+/// The channels that fills are written to, with the sound each one starts with.
+const FILLS: [(str, str); 4] = [("Drum fill", "Toms"), ("Snare roll", "Festival snare"), ("Riser", "Riser"), ("Impact", "Impact")]
+
+/// Writes a fill from the next sixteenth on, on a channel of its own.
+fn App.fill(mut s: App, kind: u32) needs { Mac } {
+    let own = FILLS[kind.to_u64()]
+    let ch: u32 = 0u32
+    if s.song.named(own.0) is .Some(c) { ch = c.to_u32() } else {
+        let .Some(c) = s.song.add_track(sound(own.1), own.0) else { s.note("A song holds $MAX_TRACKS channels", true); return }
+        s.song.tracks[c.to_u64()].name = own.0.clone()
+        ch = c
+    }
+    let (a, b) = s.span()
+    let last = s.start_of(b)
+    let t = (std.f64.floor((s.now_tick() + 6.0) / 24.0) + 1.0).to_u32() * STEP
+    if t >= last { t = s.start_of(a) }
+    let (bar, _) = bar_of(s.starts, t.to_f64())
+    let end = s.start_of(bar + 1u32)
+    // Too late for a fill in this bar: it runs on through the next one.
+    if (end - t < STEP * 4u32 || kind == 2u32) && bar + 2u32 <= b { end = s.start_of(bar + 2u32) }
+    let steps = std.num.max((end - t) / STEP, 1u32)
+    let list: Vec<(u32, u32, u32, f32)> = []
+    match kind {
+        0u32 => {
+            // Down the toms, busier towards the end.
+            let shape: [u8] = "a.ab.bc.cdd.efgg"
+            for i in 0..steps {
+                let c = shape[(16u32 - std.num.min(steps - i, 16u32)).to_u64()]
+                if c != '.' { list.push((t + i * STEP, STEP, 70u32 - (c - 'a').to_u32() * 4u32, 0.62 + i.to_f32() / steps.to_f32() * 0.35)) }
+            }
+        }
+        1u32 => {
+            for i in 0..steps {
+                let way = (i.to_f32() + 1.0) / steps.to_f32()
+                list.push((t + i * STEP, 12u32, 60u32, 0.25 + way * 0.6))
+                if steps - i <= 4u32 { list.push((t + i * STEP + 12u32, 12u32, 60u32, 0.2 + way * 0.6)) }
+            }
+        }
+        2u32 => list.push((t, end - t, 60u32 + s.song.root % 12u32, 0.85))
+        _ => list.push((t, BAR, 60u32, 1.0))
+    }
+    for q in list {
+        let (nb, na) = bar_of(s.starts, q.0.to_f64())
+        let n = Note { bar: nb, at: na.to_u32(), len: std.num.min(q.1, BAR * 4u32), ch, key: q.2, vel: q.3 }
+        if s.song.notes.len() >= MAX_NOTES { break }
+        let kept: Vec<Note> = []
+        for m in s.song.notes { if !(m.bar == n.bar && m.at == n.at && m.ch == n.ch) { kept.push(m) } }
+        kept.push(n)
+        s.song.notes = move kept
+    }
+    s.rec_n += 1u32
+    s.changed()
+}
+
+/// Starts or ends recording.
+pub fn App.arm(mut s: App) needs { Mac } {
+    if s.rec { s.pads_off(); s.disarm(); return }
+    if s.song.used() == 0u32 { s.note("Make a few bars first, then record effects over them", false); return }
+    s.mark()
+    s.rec = true
+    s.rec_n = 0u32
+    s.pop.on = false
+    if !s.playing { s.roll_on() }
+    s.note("Recording. Play the effects by click or key.", false)
+}
+
+fn App.disarm(mut s: App) {
+    s.rec = false
+    if s.rec_n == 0u32 { let _ = (try s.undo.pop()).ok(); s.note("Stopped. No effects were played.", false); return }
+    s.note("Recorded ${s.rec_n} ${if s.rec_n == 1u32 { "effect" } else { "effects" }}. Undo takes them back.", false)
+}
+
+fn App.clip_path(s: App, id: u32) -> str { std.path.join(std.path.join(s.dir, "clips"), "$id.pcm") }
+
+/// Gives the engine the recordings of the song that is open.
+fn App.clips_load(mut s: App) needs { Mac, std.sys.Fs } {
+    s.unheard = false
+    let lost: u32 = 0u32
+    for i in 0..s.song.clips.len() {
+        let c = s.song.clips[i].clone()
+        if c.data.len() > 0 {
+            let raw = (try std.enc.base64_decode_vec_with(std.bytes.of_str(c.data), .Standard, .Lenient)).ok() ?? []
+            // Two songs may use the same number for different recordings.
+            let id = c.id
+            while Mac.bank_len(id) > 0u32 && Mac.bank_len(id).to_u64() != raw.len() / 2 { id += 1u32 }
+            if Mac.bank_read(id, raw) != 0u32 {
+                let _: Option<()> = try { std.sys.Fs.make_dir_all(std.path.join(s.dir, "clips"))? }
+                let _ = Mac.bank_save(id, cstr(s.clip_path(id)))
+            } else { lost += 1u32 }
+            if id != c.id { for k in 0..s.song.notes.len() { let n = s.song.notes[k]; if n.key == c.id { n.key = id; s.song.notes[k] = n } } }
+            s.song.clips[i].id = id
+            s.song.clips[i].data = ""
+            s.changed()
+        } else if Mac.bank_len(c.id) == 0u32 && Mac.bank_load(c.id, cstr(s.clip_path(c.id))) == 0u32 { lost += 1u32 }
+    }
+    if lost > 0u32 { s.note("$lost ${if lost == 1u32 { "recording is" } else { "recordings are" }} missing on this Mac", true) }
+    s.stale = true
+}
+
+/// The song with its recordings inside, for a file to share.
+pub fn App.packed(s: App) -> Song needs { Mac } {
+    let n = s.song.clone()
+    let used: Vec<Clip> = []
+    for c in n.clips {
+        let there = false
+        for q in n.notes { if q.key == c.id { there = true } }
+        let size = Mac.bank_len(c.id).to_u64() * 2
+        if !there || size == 0 { continue }
+        let raw = Vec.filled<u8>(size, 0u8)
+        if Mac.bank_bytes(c.id, mut raw) == 0u32 { continue }
+        used.push(Clip { data: std.enc.base64_str(raw, .Standard), ..c.clone() })
+    }
+    n.clips = move used
+    n
+}
+
+/// The outline of a recording, worked out once.
+fn App.wave_of(mut s: App, id: u32) needs { Mac } {
+    for w in s.waves { if w.0 == id { return } }
+    if Mac.bank_len(id) == 0u32 { return }
+    let out = Vec.filled<f32>(480, 0.0)
+    Mac.bank_wave(id, mut out)
+    s.waves.push((id, move out))
+}
+
+/// Runs with every tick: keys, and recording that is over.
+pub fn App.live_beat(mut s: App) needs { Mac, std.sys.Fs } {
+    Mac.keys(if s.rec { 1u32 } else { 0u32 })
+    for _ in 0..64u32 {
+        let k = Mac.key_next()
+        if k == 0u32 { break }
+        if k == 33u32 { if s.rec { s.act(.Play) } } else if k == 34u32 { if s.rec { s.arm() } }
+        else if k <= 16u32 { if s.rec { s.pad_down(k - 1u32) } } else { s.pad_up(k - 17u32) }
+    }
+    if s.rec && !s.playing { s.pads_off(); s.disarm() }
+    if s.unheard { s.clips_load() }
+    for i in 0..s.song.clips.len() { let id = s.song.clips[i].id; s.wave_of(id) }
+}
+
+/// Follows a finger that taps the tempo.
+pub fn App.tap(mut s: App) {
+    let now = std.perf.now_ns()
+    if !s.taps.is_empty() && since(now, s.taps[s.taps.len() - 1]) > 2000000000 { s.taps.clear() }
+    s.taps.push(now)
+    if s.taps.len() > 8 { let _ = s.taps.remove(0) ?? 0 }
+    let n = s.taps.len()
+    if n < 4 { s.note("Keep tapping on the beat", false); return }
+    if n == 4 && !s.takes.on { s.mark() }
+    let bpm = 60.0e9 * (n - 1).to_f64() / since(s.taps[n - 1], s.taps[0]).to_f64()
+    s.song.bpm = std.num.clamp(std.f64.round(bpm), 40.0, 320.0).to_f32()
+    s.changed()
+    s.note("${s.song.bpm.to_i32()} BPM", false)
+}
+
+/// Ends recording, because the song it was for goes away.
+pub fn App.stop_live(mut s: App) needs { Mac } {
+    s.pads_off()
+    s.rec = false
+}

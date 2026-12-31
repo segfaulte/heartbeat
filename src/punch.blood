@@ -1,0 +1,243 @@
+/// What is played live over the whole mix: stutters, a tape that stops, echoes that ring out, a filter and
+/// more. Also recorded sound, played back from a bank the host owns. Runs on the audio thread.
+namespace seahawk.dsp
+
+/// The kinds of effect a pad can hold down. An event on the channel PUNCH turns one on (`vel` is how much) or
+/// off (0). `art` 1 marks one that comes from a pad just now, 0 one that is part of the song.
+pub const PUNCH: u32 = 65533u32
+pub const P_STUTTER: u32 = 1u32
+pub const P_TAPE: u32 = 2u32
+pub const P_FILTER: u32 = 3u32
+pub const P_ECHO: u32 = 4u32
+pub const P_CRUSH: u32 = 5u32
+pub const P_CHOP: u32 = 6u32
+pub const P_CUT: u32 = 7u32
+pub const PUNCHES: u64 = 8
+
+/// The last seconds of the mix, two sides, and the cells of the effects after it.
+const RING: u64 = 131072
+const CELLS: u64 = LV + RING * 2
+pub const LV_ALL: u64 = 262208
+const C_AT: u64 = 0
+const C_SONG: u64 = 1
+const C_LIVE: u64 = 9
+const C_WET: u64 = 17
+const C_WAS: u64 = 25
+const C_AGE: u64 = 33
+const C_LOOP: u64 = 34
+const C_FROM: u64 = 35
+const C_SPEED: u64 = 36
+const C_TAPE: u64 = 37
+const C_ECHO: u64 = 38
+const C_ELEN: u64 = 39
+const C_EFROM: u64 = 40
+const C_HOLD: u64 = 41
+const C_BUSY: u64 = 44
+
+/// Turns one effect on or off.
+fn punch_set(mut fx: [f32], e: Ev) {
+    if e.key == 0u32 || e.key.to_u64() >= PUNCHES { return }
+    fx[CELLS + (if e.art == 1u32 { C_LIVE } else { C_SONG }) + e.key.to_u64()] = clamp(e.vel, -1.0, 1.0)
+    fx[CELLS + C_BUSY] = 1.0
+}
+
+/// Lets go of everything the song holds down.
+fn punch_clear(mut fx: [f32]) { for k in 0..PUNCHES { fx[CELLS + C_SONG + k] = 0.0 } }
+
+/// Finds out what the song holds down just before `cursor`.
+fn punch_at(mut fx: [f32], song: [Ev], cursor: u32) {
+    punch_clear(mut fx)
+    let seen: [bool; 8] = [false; 8]
+    let i = std.num.min(cursor.to_u64(), song.len)
+    while i > 0 {
+        i -= 1
+        let e = song[i]
+        if e.ch != PUNCH || e.key.to_u64() >= PUNCHES || seen[e.key.to_u64()] { continue }
+        seen[e.key.to_u64()] = true
+        punch_set(mut fx, e)
+    }
+}
+
+/// What a pad adds to the filter over the mix.
+@inline
+fn punch_filter(fx: [f32]) -> f32 { fx[CELLS + C_SONG + 3] + fx[CELLS + C_LIVE + 3] }
+
+@inline
+fn wrap_ring(x: f32) -> f32 { if x < 0.0 { x + RING.to_f32() } else if x >= RING.to_f32() { x - RING.to_f32() } else { x } }
+
+/// One sample of the whole mix. `sixteenth` is how many samples one lasts, `beat` counts eighths.
+@inline
+fn punch(mut fx: [f32], l0: f32, r0: f32, sixteenth: f32, beat: f32) -> (f32, f32) {
+    let w = fx[CELLS + C_AT].to_u64()
+    fx[LV + w] = l0
+    fx[LV + RING + w] = r0
+    fx[CELLS + C_AT] = if w + 1 >= RING { 0.0 } else { (w + 1).to_f32() }
+    if fx[CELLS + C_BUSY] == 0.0 { return (l0, r0) }
+    let l = l0
+    let r = r0
+    let busy = false
+    let goal: [f32; 8] = [0.0; 8]
+    for k in 1..PUNCHES {
+        let a = fx[CELLS + C_SONG + k]
+        let b = fx[CELLS + C_LIVE + k]
+        let g = if std.f32.abs(b) > std.f32.abs(a) { b } else { a }
+        goal[k] = std.f32.abs(g)
+        let on = g != 0.0
+        let first = on && fx[CELLS + C_WAS + k] == 0.0
+        if k != 3 { fx[CELLS + C_WAS + k] = if on { goal[k] } else { 0.0 } }
+        if on { busy = true }
+        if first && k == 1 {
+            // The slice that was heard last is the one that repeats, so it starts at once.
+            let n = clamp(std.f32.floor(sixteenth * (if goal[1] > 0.8 { 2.0 } else if goal[1] > 0.4 { 1.0 } else { 0.5 })), 64.0, 120000.0)
+            fx[CELLS + C_AGE] = 0.0
+            fx[CELLS + C_LOOP] = n
+            fx[CELLS + C_FROM] = wrap_ring(w.to_f32() - n)
+        }
+        if first && k == 2 { fx[CELLS + C_SPEED] = 1.0; fx[CELLS + C_TAPE] = w.to_f32() }
+        if first && k == 4 {
+            let n = clamp(std.f32.floor(sixteenth * 3.0), 64.0, 48000.0)
+            fx[CELLS + C_ECHO] = 1.0
+            fx[CELLS + C_ELEN] = n
+            fx[CELLS + C_EFROM] = wrap_ring(w.to_f32() - n)
+        }
+        let q = CELLS + C_WET + k
+        fx[q] += ((if on { 1.0 } else { 0.0 }) - fx[q]) * 0.012
+        if fx[q] < 0.0002 && !on { fx[q] = 0.0 } else { busy = true }
+    }
+    let wet = fx[CELLS + C_WET + 1]
+    if wet > 0.0 {
+        let n = fx[CELLS + C_LOOP]
+        let a = fx[CELLS + C_AGE]
+        let i = wrap_ring(fx[CELLS + C_FROM] + a).to_u64() % RING
+        // The ends of the slice are rounded off, so that it does not click.
+        let e = clamp(std.num.min(a, n - a) / 90.0, 0.0, 1.0)
+        l += (fx[LV + i] * e - l) * wet
+        r += (fx[LV + RING + i] * e - r) * wet
+        fx[CELLS + C_AGE] = if a + 1.0 >= n { 0.0 } else { a + 1.0 }
+    }
+    wet = fx[CELLS + C_WET + 2]
+    if wet > 0.0 {
+        let v = fx[CELLS + C_SPEED]
+        let at = fx[CELLS + C_TAPE]
+        let i = at.to_u64() % RING
+        let f = at - std.f32.floor(at)
+        let j = (i + 1) % RING
+        let g = std.num.min(v * 7.0, 1.0)
+        l += ((fx[LV + i] + (fx[LV + j] - fx[LV + i]) * f) * g - l) * wet
+        r += ((fx[LV + RING + i] + (fx[LV + RING + j] - fx[LV + RING + i]) * f) * g - r) * wet
+        fx[CELLS + C_TAPE] = wrap_ring(at + v)
+        fx[CELLS + C_SPEED] = std.num.max(v - 1.0 / (sixteenth * 6.0), 0.0)
+    }
+    wet = fx[CELLS + C_WET + 5]
+    if wet > 0.0 {
+        let c = fx[CELLS + C_HOLD + 2]
+        if c <= 0.0 { fx[CELLS + C_HOLD] = std.f32.round(l * 14.0) / 14.0; fx[CELLS + C_HOLD + 1] = std.f32.round(r * 14.0) / 14.0; c = 9.0 }
+        fx[CELLS + C_HOLD + 2] = c - 1.0
+        l += (fx[CELLS + C_HOLD] * 0.9 - l) * wet
+        r += (fx[CELLS + C_HOLD + 1] * 0.9 - r) * wet
+    }
+    wet = fx[CELLS + C_WET + 6]
+    if wet > 0.0 {
+        let p = beat * 2.0 - std.f32.floor(beat * 2.0)
+        let g = clamp(std.num.min(p, 0.55 - p) * 14.0, 0.0, 1.0)
+        l *= 1.0 - wet * (1.0 - g)
+        r *= 1.0 - wet * (1.0 - g)
+    }
+    // Echoes ring on after the pad is let go, while the music comes back under them.
+    let dry = 1.0 - fx[CELLS + C_WET + 4]
+    l *= dry
+    r *= dry
+    let e = fx[CELLS + C_ECHO]
+    if e > 0.0 {
+        let n = fx[CELLS + C_ELEN]
+        let turn = std.f32.floor((e - 1.0) / n)
+        let i = wrap_ring(fx[CELLS + C_EFROM] + (e - 1.0) - turn * n).to_u64() % RING
+        let a = e - 1.0 - turn * n
+        let g = std.f32.exp2(-0.72 * turn) * 0.85 * clamp(std.num.min(a, n - a) / 200.0, 0.0, 1.0) * clamp((80000.0 - e) / 20000.0, 0.0, 1.0)
+        l += fx[LV + i] * g
+        r += fx[LV + RING + i] * g
+        fx[CELLS + C_ECHO] = if e >= 80000.0 { 0.0 } else { e + 1.0 }
+        busy = true
+    }
+    let cut = 1.0 - fx[CELLS + C_WET + 7]
+    l *= cut
+    r *= cut
+    if !busy { fx[CELLS + C_BUSY] = 0.0 }
+    (l, r)
+}
+
+/// A recording: where it is in the bank. The number is what a note's key says.
+@repr(C) @derive(Copy)
+pub struct Cut { pub id: u32 = 0u32, pub from: u32 = 0u32, pub len: u32 = 0u32 }
+
+/// Starts a recording, `skip` samples in.
+fn play_cut(mut vs: [Voice], e: Ev, cuts: [Cut], tick_smp: f32, skip: f32) {
+    let c = Cut {}
+    for q in cuts { if q.id == e.key { c = q } }
+    if c.len == 0u32 || skip >= c.len.to_f32() { return }
+    let best: u64 = 9999
+    let least: f32 = 1.0e9
+    for i in 0..std.num.min(vs.len, VOICES) {
+        // One channel is one voice: a new recording takes over from the last.
+        if vs[i].live == 1u32 && vs[i].kind == K_CLIP && vs[i].ch == e.ch { vs[i].rel = 1u32 }
+        let score = if vs[i].live == 0u32 { -1.0 } else if vs[i].kind == K_CLIP { 9.0 } else { vs[i].env }
+        if score < least { least = score; best = i }
+    }
+    if best == 9999 { return }
+    vs[best] = Voice {
+        live: 1u32, ch: e.ch, kind: K_CLIP, vel: e.vel, seed: c.from, slot: c.len, key: e.key.to_f32(), pos: skip
+        gate: e.len.to_f32() * tick_smp - skip, env: 0.0, fenv: e.at.to_f32()
+    }
+}
+
+/// Starts every recording that is already under way at `tick`, and stops the ones that should not sound.
+fn seek_cuts(mut vs: [Voice], song: [Ev], chans: [Chan], cuts: [Cut], tick: f64, tick_smp: f32) {
+    for i in 0..vs.len { if vs[i].live == 1u32 && vs[i].kind == K_CLIP { vs[i].rel = 1u32 } }
+    for e in song {
+        if e.at.to_f64() >= tick { break }
+        if e.ch.to_u64() >= chans.len || chans[e.ch.to_u64()].kind != K_CLIP || (e.at + e.len).to_f64() <= tick { continue }
+        play_cut(mut vs, e, cuts, tick_smp, (tick - e.at.to_f64()).to_f32() * tick_smp)
+    }
+}
+
+/// Lets go of recordings that were taken out of the song or moved while they play.
+fn check_cuts(mut vs: [Voice], song: [Ev]) {
+    for i in 0..vs.len {
+        if vs[i].live == 0u32 || vs[i].kind != K_CLIP || vs[i].rel == 1u32 { continue }
+        let there = false
+        for e in song { if e.ch == vs[i].ch && e.at.to_f32() == vs[i].fenv && e.key.to_f32() == vs[i].key { there = true } }
+        if !there { vs[i].rel = 1u32 }
+    }
+}
+
+/// Knobs of a recording: tune, low cut, high cut, grit, width, fade in, fade out, backwards.
+@inline
+fn clip(mut v: Voice, c: Chan, smp: [f32]) -> (f32, f32) {
+    if v.age >= v.gate { v.rel = 1u32 }
+    if v.rel == 0u32 { v.env += (1.0 - v.env) * (0.02 / (1.0 + c.p5 * c.p5 * 2400.0)) } else { v.env = v.env * (1.0 - 0.004 / (1.0 + c.p6 * c.p6 * 400.0)) }
+    let n = v.slot.to_f32()
+    if v.pos >= n - 2.0 || (v.rel == 1u32 && v.env < 0.0004) { v.live = 0u32; return (0.0, 0.0) }
+    let p = if c.p7 > 0.5 { n - 2.0 - v.pos } else { v.pos }
+    let i = std.f32.floor(p)
+    let a = v.seed.to_u64() + i.to_u64()
+    if a + 1 >= smp.len { v.live = 0u32; return (0.0, 0.0) }
+    let x = smp[a] + (smp[a + 1] - smp[a]) * (p - i)
+    // Width is a short delay on one side.
+    let back = p - 4.0 - c.p4 * 900.0
+    let y = if c.p4 > 0.02 && back >= 0.0 { smp[v.seed.to_u64() + back.to_u64()] } else { x }
+    if v.age.to_u32() % 32u32 == 0u32 {
+        v.ph0 = clamp(6.2831853 * 20.0 * std.f32.exp2(c.p1 * 6.0) / SR, 0.0, 0.9)
+        v.ph1 = clamp(6.2831853 * 300.0 * std.f32.exp2(c.p2 * 6.0) / SR, 0.0, 1.0)
+        v.ph2 = std.f32.exp2((c.p0 - 0.5) * 2.0)
+    }
+    if c.p2 > 0.98 { v.ph1 = 1.0 }
+    v.z0 += v.ph1 * (x - v.z0)
+    v.z1 += v.ph0 * (v.z0 - v.z1)
+    v.z2 += v.ph1 * (y - v.z2)
+    v.z3 += v.ph0 * (v.z2 - v.z3)
+    let g = v.env * v.vel * 1.25
+    let d = 1.0 + c.p3 * c.p3 * 22.0
+    let e = 1.0 / (1.0 + c.p3 * 2.2)
+    v.pos += v.ph2
+    if c.p3 > 0.02 { (soft((v.z0 - v.z1) * d) * e * g, soft((v.z2 - v.z3) * d) * e * g) } else { ((v.z0 - v.z1) * g, (v.z2 - v.z3) * g) }
+}

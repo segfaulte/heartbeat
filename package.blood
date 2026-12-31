@@ -1,0 +1,20 @@
+/// Seahawk: a music workstation. `ffi` is the thin macOS host (CoreAudio out, Metal scene,
+/// background jobs); all sound, song and interface logic is Blood.
+Package {
+    name: "seahawk"
+    entry: "seahawk.main"
+    toolchain: "0.0.23"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["sh_*"]
+        macos: Link {
+            c_sources: ["native/audio.c", "native/gfx.m", "native/jobs.c", "native/keys.m"]
+            include_dirs: ["native"]
+            c_flags: ["-std=c23", "-fobjc-arc", "-O2"]
+            frameworks: ["AudioToolbox", "CoreAudio", "Metal", "Foundation", "AppKit"]
+        }
+    } }
+}

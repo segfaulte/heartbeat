@@ -1,0 +1,571 @@
+/// Keys, chord symbols and the one-click helpers. Each helper writes a range of bars and follows the
+/// chord changes; `seed` picks the variation, so the same press can be undone and retried.
+namespace seahawk
+
+pub const NOTE_NAMES: [str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+/// How chords are usually spelled.
+pub const FLAT_NAMES: [str; 12] = ["C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+pub const SCALE_NAMES: [str; 8] = ["Minor", "Major", "Dorian", "Phrygian", "Harmonic", "Mixolydian", "Lydian", "Melodic"]
+pub const SCALES: [[u32; 7]; 8] = [
+    [0u32, 2u32, 3u32, 5u32, 7u32, 8u32, 10u32]
+    [0u32, 2u32, 4u32, 5u32, 7u32, 9u32, 11u32]
+    [0u32, 2u32, 3u32, 5u32, 7u32, 9u32, 10u32]
+    [0u32, 1u32, 3u32, 5u32, 7u32, 8u32, 10u32]
+    [0u32, 2u32, 3u32, 5u32, 7u32, 8u32, 11u32]
+    [0u32, 2u32, 4u32, 5u32, 7u32, 9u32, 10u32]
+    [0u32, 2u32, 4u32, 6u32, 7u32, 9u32, 11u32]
+    [0u32, 2u32, 3u32, 5u32, 7u32, 9u32, 11u32]
+]
+
+pub const BEATS: [str; 12] = ["House", "Techno", "Big room", "Afro", "Garage", "Breaks", "Dubstep", "DnB", "Trap", "Boom bap", "Metalcore", "Breakdown"]
+pub const PROGS: [str; 6] = ["Anthem", "Uplift", "Dreamy", "Dark", "Deep", "Jazzy"]
+pub const COMPS: [str; 5] = ["Held", "Stabs", "Off-beat", "Pulse", "Lift"]
+pub const BASSES: [str; 6] = ["Root", "Off-beat", "Octaves", "Rolling", "Sub", "Acid"]
+pub const ARPS: [str; 5] = ["Up", "Down", "Bounce", "Scatter", "Threes"]
+pub const LINES: [str; 4] = ["Hook", "Busy", "Answer", "Drop"]
+pub const RIFFS: [str; 5] = ["Chug", "Gallop", "Break", "Tremolo", "Ring"]
+pub const MOMENTS: [str; 4] = ["Build-up", "Drop hit", "Fill", "Fall"]
+/// Ready-made feels.
+pub const FEELS: [str; 12] = ["Straight", "Shuffle", "Garage", "Laid back", "Build", "Open up", "Fade away", "Half time", "Double time", "Key up", "Slowed", "Sped up"]
+
+@overflow(wrap)
+fn dice(mut s: u32, n: u32) -> u32 {
+    s = s * 1664525u32 + 1013904223u32
+    (s >> 12u32) % n
+}
+
+/// A feel by its place in the list, for a range of bars.
+pub fn feel_of(i: u64, from: u32, to: u32) -> Feel {
+    let f = Feel { from, to, name: FEELS[i % FEELS.len].clone() }
+    f.loose = 0.0
+    match i % FEELS.len {
+        0 => {}
+        1 => { f.swing = 0.5; f.fine = true }
+        2 => { f.swing = 0.62; f.fine = true; f.loose = 0.12 }
+        3 => { f.swing = 0.2; f.fine = true; f.lay = 0.6; f.loose = 0.25 }
+        4 => { f.rise = 0.9; f.sweep = -0.6 }
+        5 => { f.sweep = 0.75; f.rise = 0.35 }
+        6 => { f.rise = -0.9; f.sweep = -0.45 }
+        7 => { f.time = 2u32 }
+        8 => { f.time = 1u32; f.rise = 0.2 }
+        9 => { f.lift = 2; f.rise = 0.15 }
+        10 => { f.pace = 0.8; f.lay = 0.2 }
+        _ => { f.pace = 1.22 }
+    }
+    f
+}
+
+/// A chord symbol taken apart: its root, its notes as steps above the root, and the notes a line may use.
+pub struct Chord { pub root: u32, pub low: u32, pub tones: Vec<u32>, pub color: Vec<u32>, pub scale: Vec<u32> }
+
+/// Reads symbols such as Dm9, G7alt, Bbmaj7, F#m7b5, C6/9, Ebdim7, Asus4 and D/F#.
+pub fn Chord.read(name: str) -> Option<Chord> {
+    let text = name.trim().replace("♭", "b").replace("♯", "#").replace("Δ", "maj7").replace("ø", "m7b5").replace("°", "dim").replace("−", "m")
+    let b: [u8] = text
+    if b.len == 0 || b.len > 14 { return .None }
+    let letters: [u32; 7] = [9u32, 11u32, 0u32, 2u32, 4u32, 5u32, 7u32]
+    if b[0] < 'A' || b[0] > 'G' { return .None }
+    let root = letters[(b[0] - 'A').to_u64()]
+    let i: u64 = 1
+    if i < b.len && b[i] == '#' { root = (root + 1u32) % 12u32; i += 1 } else if i < b.len && b[i] == 'b' { root = (root + 11u32) % 12u32; i += 1 }
+    let q = text[i..text.len()].clone()
+    let low = root
+    // A bass note after a slash; "6/9" is not one.
+    let bits: Vec<str> = []
+    for p in q.split("/") { bits.push(p.clone()) }
+    if bits.len() == 2 && bits[1].len() > 0 {
+        let c: [u8] = bits[1]
+        if c[0] >= 'A' && c[0] <= 'G' {
+            low = letters[(c[0] - 'A').to_u64()]
+            if c.len > 1 { if c[1] == '#' { low = (low + 1u32) % 12u32 } else if c[1] == 'b' { low = (low + 11u32) % 12u32 } }
+            q = bits[0].clone()
+        }
+    }
+    for c in std.bytes.of_str(q) { if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == 'M' || c == '#' || c == '+' || c == '-' || c == '(' || c == ')' || c == '/' || c == ',') { return .None } }
+    let maj = q.contains("maj") || q.contains("M") || q.contains("ma7")
+    let rest = q.replace("maj", "").replace("min", "m").replace("dim", "o")
+    let minor = (rest.starts_with("m") && !maj) || q.starts_with("m") && !q.starts_with("ma") || rest.starts_with("-")
+    let dim = rest.contains("o") && !rest.contains("sus")
+    let half = minor && (rest.contains("b5"))
+    let alt = q.contains("alt")
+    let sus = q.contains("sus")
+    let plus = q.contains("+") || q.contains("aug") || q.contains("#5")
+    let seventh = q.contains("7") || q.contains("9") || q.contains("11") || q.contains("13") || alt
+    let six = q.contains("6")
+    let tones: Vec<u32> = [0u32]
+    tones.push(if sus { 5u32 } else if minor || dim { 3u32 } else { 4u32 })
+    tones.push(if dim || half || (q.contains("b5") && !minor) { 6u32 } else if plus || alt { 8u32 } else { 7u32 })
+    if dim && seventh { tones.push(9u32) } else if six && !q.contains("13") { tones.push(9u32) } else if seventh { tones.push(if maj { 11u32 } else { 10u32 }) }
+    let color: Vec<u32> = []
+    if alt || q.contains("b9") { color.push(13u32) } else if q.contains("#9") { color.push(15u32) } else if !dim && !half { color.push(14u32) }
+    if alt || q.contains("b13") { color.push(20u32) } else if q.contains("13") { color.push(21u32) }
+    if q.contains("#11") { color.push(18u32) } else if q.contains("11") { color.push(17u32) }
+    let scale: Vec<u32> = if dim { [0u32, 2u32, 3u32, 5u32, 6u32, 8u32, 9u32, 11u32] }
+        else if half { [0u32, 1u32, 3u32, 5u32, 6u32, 8u32, 10u32] }
+        else if alt { [0u32, 1u32, 3u32, 4u32, 6u32, 8u32, 10u32] }
+        else if minor { if maj { [0u32, 2u32, 3u32, 5u32, 7u32, 9u32, 11u32] } else { [0u32, 2u32, 3u32, 5u32, 7u32, 9u32, 10u32] } }
+        else if q.contains("b9") { [0u32, 1u32, 4u32, 5u32, 7u32, 8u32, 10u32] }
+        else if seventh && !maj { if q.contains("#11") { [0u32, 2u32, 4u32, 6u32, 7u32, 9u32, 10u32] } else { [0u32, 2u32, 4u32, 5u32, 7u32, 9u32, 10u32] } }
+        else if q.contains("#11") { [0u32, 2u32, 4u32, 6u32, 7u32, 9u32, 11u32] }
+        else { [0u32, 2u32, 4u32, 5u32, 7u32, 9u32, 11u32] }
+    .Some(Chord { root, low, tones, color, scale })
+}
+
+/// The key for scale step `d` (which may pass 6) with the root in octave `oct`.
+pub fn Song.degree(s: Song, d: u32, oct: u32) -> u32 {
+    let sc = SCALES[s.scale.to_u64()]
+    oct * 12u32 + s.root + sc[(d % 7u32).to_u64()] + (d / 7u32) * 12u32
+}
+
+/// Whether the scale has a major third.
+fn Song.bright(s: Song) -> bool { SCALES[s.scale.to_u64()][2] == 4u32 }
+
+pub fn Song.in_key(s: Song, key: u32) -> bool {
+    let pc = (key + 12u32 - s.root) % 12u32
+    let sc = SCALES[s.scale.to_u64()]
+    for x in sc { if x == pc { return true } }
+    false
+}
+
+fn Song.sort_changes(mut s: Song) {
+    s.changes.sort_by { (a: Change, b: Change) -> Ordering => (a.bar * BAR + a.at).cmp(b.bar * BAR + b.at) }
+}
+
+pub fn Song.clear_changes(mut s: Song, from: u32, to: u32) {
+    let kept: Vec<Change> = []
+    for c in s.changes { if c.bar < from || c.bar > to { kept.push(c.clone()) } }
+    s.changes = move kept
+}
+
+/// The chord symbol that holds at a place, if one was written at or before it.
+pub fn Song.symbol_at(s: Song, bar: u32, at: u32) -> Option<str> {
+    let out: Option<str> = .None
+    for c in s.changes { if c.bar * BAR + c.at <= bar * BAR + at { out = .Some(c.name.clone()) } }
+    out
+}
+
+/// The chord that holds at a place. Without symbols it is read from the lowest comping note, or a common loop.
+pub fn Song.chord_at(s: Song, bar: u32, at: u32) -> Chord {
+    if s.symbol_at(bar, at) is .Some(name) { if Chord.read(name) is .Some(c) { return move c } }
+    let low: u32 = 999u32
+    for n in s.notes { if n.bar == bar && n.at < BEAT && n.key < low && s.tracks[n.ch.to_u64()].part == COMP { low = n.key } }
+    let common: [u32; 4] = if s.bright() { [0u32, 4u32, 5u32, 3u32] } else { [0u32, 5u32, 2u32, 6u32] }
+    let step = common[(bar % 4u32).to_u64()]
+    let sc = SCALES[s.scale.to_u64()]
+    if low != 999u32 { for i in 0..7u64 { if sc[i] == (low + 12u32 - s.root) % 12u32 { step = i.to_u32() } } }
+    // The plain chord on that step of the scale.
+    let base = s.degree(step, 4u32)
+    let tones: Vec<u32> = []
+    for t in [0u32, 2u32, 4u32] { tones.push(s.degree(step + t, 4u32) - base) }
+    let scale: Vec<u32> = []
+    for t in 0..7u32 { scale.push(s.degree(step + t, 4u32) - base) }
+    Chord { root: base % 12u32, low: base % 12u32, tones, color: [s.degree(step + 8u32, 4u32) - base], scale }
+}
+
+/// Writes chord symbols from text such as "Dm9 | G13 | Cmaj9 A7b9", splitting each bar evenly.
+/// The text repeats until the bars are full. Returns false when no symbol could be read.
+pub fn Song.write_changes(mut s: Song, from: u32, to: u32, text: str) -> bool {
+    let bars: Vec<Vec<str>> = []
+    let any = false
+    for part in text.replace("\n", "|").split("|") {
+        let line: Vec<str> = []
+        for w in part.split(" ") { let x = w.trim(); if x.len() > 0 && (x == "%" || Chord.read(x).is_some()) { line.push(x); any = true } }
+        if part.trim().len() > 0 { bars.push(move line) }
+    }
+    if !any { return false }
+    s.clear_changes(from, to)
+    for b in from..to + 1u32 {
+        let line = bars[((b - from).to_u64()) % bars.len()].clone()
+        let n = std.num.min(line.len(), 4)
+        // Two chords share a bar two and two, three as two, one and one.
+        let at2: [u32; 2] = [0u32, 192u32]
+        let at3: [u32; 3] = [0u32, 192u32, 288u32]
+        for i in 0..n {
+            if line[i] == "%" { continue }
+            s.changes.push(Change { bar: b, at: if n == 2 { at2[i] } else if n == 3 { at3[i] } else { i.to_u32() * BEAT }, name: line[i].clone() })
+        }
+    }
+    s.sort_changes()
+    true
+}
+
+/// A stock progression in the key of the song, four chords round. Dreamy, deep and jazzy ones carry sevenths and ninths.
+pub fn Song.make_changes(mut s: Song, from: u32, to: u32, style: u64, seed: u32) {
+    let rng = seed
+    let k = style % 6
+    let low: [[[u32; 4]; 2]; 6] = [
+        [[0u32, 5u32, 2u32, 6u32], [5u32, 6u32, 0u32, 2u32]], [[5u32, 6u32, 0u32, 0u32], [5u32, 2u32, 6u32, 0u32]], [[5u32, 0u32, 2u32, 6u32], [3u32, 0u32, 5u32, 2u32]]
+        [[0u32, 0u32, 5u32, 4u32], [0u32, 5u32, 3u32, 4u32]], [[0u32, 3u32, 0u32, 3u32], [0u32, 6u32, 5u32, 6u32]], [[3u32, 6u32, 2u32, 5u32], [0u32, 3u32, 6u32, 2u32]]
+    ]
+    let high: [[[u32; 4]; 2]; 6] = [
+        [[0u32, 4u32, 5u32, 3u32], [5u32, 3u32, 0u32, 4u32]], [[3u32, 4u32, 5u32, 0u32], [3u32, 0u32, 4u32, 5u32]], [[3u32, 0u32, 4u32, 5u32], [0u32, 2u32, 3u32, 4u32]]
+        [[5u32, 5u32, 3u32, 2u32], [5u32, 3u32, 1u32, 2u32]], [[1u32, 4u32, 1u32, 4u32], [5u32, 1u32, 5u32, 1u32]], [[1u32, 4u32, 0u32, 5u32], [0u32, 5u32, 1u32, 4u32]]
+    ]
+    let take = dice(mut rng, 2u32).to_u64()
+    let steps = if s.bright() { high[k][take] } else { low[k][take] }
+    let out = ""
+    for d in steps {
+        if out.len() > 0 { out.push(" | ") }
+        let base = s.degree(d, 4u32)
+        let third = s.degree(d + 2u32, 4u32) - base
+        let fifth = s.degree(d + 4u32, 4u32) - base
+        let top = s.degree(d + 6u32, 4u32) - base
+        let ninth = s.degree(d + 8u32, 4u32) - base
+        out.push(FLAT_NAMES[(base % 12u32).to_u64()])
+        let rich = k == 2 || k >= 4
+        if fifth == 6u32 { out.push(if rich { "m7b5" } else { "dim" }) }
+        else if !rich { if third == 3u32 { out.push("m") } }
+        else {
+            let nine = ninth == 14u32 && dice(mut rng, 2u32) == 0u32
+            out.push(if third == 3u32 { if top == 11u32 { "m(maj7)" } else if nine { "m9" } else { "m7" } } else if top == 11u32 { if nine { "maj9" } else { "maj7" } } else if nine { "9" } else { "7" })
+        }
+    }
+    let _ = s.write_changes(from, to, out)
+}
+
+fn put(mut s: Song, bar: u32, at: u32, len: u32, ch: u32, key: u32, vel: f32) {
+    if s.notes.len() >= MAX_NOTES { return }
+    if tidy(Note { bar, at, len, ch, key, vel }) is .Some(n) { s.notes.push(n) }
+}
+
+/// Reads "x..o" as hits: `X` accent, `x` normal, `o` quiet, `-` open or bell, `c` crash, `~` a stir that lasts to the next sign.
+fn hits(mut s: Song, bar: u32, ch: u32, pat: str, beats: u32) {
+    let b: [u8] = pat
+    for i in 0..std.num.min(b.len, beats.to_u64() * 4) {
+        let c = b[i]
+        if c == '.' { continue }
+        let vel = if c == 'X' { 1.0 } else if c == 'x' { 0.76 } else if c == '-' { 0.6 } else if c == 'c' { 0.8 } else if c == '~' { 0.6 } else { 0.32 }
+        let end = i + 1
+        while end < b.len && b[end] == '.' { end += 1 }
+        put(mut s, bar, i.to_u32() * STEP, if c == '~' { (end - i).to_u32() * STEP } else { STEP }, ch, if c == '-' { 66u32 } else if c == 'c' { 74u32 } else { 60u32 }, vel)
+    }
+}
+
+/// The channel for a job, added when the song has none.
+fn Song.need(mut s: Song, part: u32) -> Option<u32> {
+    if s.find_part(part) is .Some(i) { return .Some(i) }
+    let names: [str; 11] = ["909 kick", "909 clap", "909 hats", "Disco pulse bass", "Future chords", "Midnight pluck", "Festival lead", "Ride", "Drop wall", "Congas", "Riser"]
+    s.add_track(sound(names[part.to_u64()]), "")
+}
+
+/// The channel that wears a sound, added when the song has none.
+fn Song.wearing(mut s: Song, name: str) -> Option<u32> {
+    for i in 0..s.tracks.len() { if s.tracks[i].preset == name { return .Some(i.to_u32()) } }
+    s.add_track(sound(name), "")
+}
+
+/// Rhythms that the breakdown's kick and guitar share, so they hit as one.
+const BREAKS: [str; 4] = ["X..X..X...X.X...", "X.XX...X..X...X.", "X...X.XX....X.X.", "X..XX...X.X..XX."]
+
+pub fn Song.make_beat(mut s: Song, from: u32, to: u32, style: u64, seed: u32) {
+    // Rows: hat, snare, kick; two takes of each.
+    let kit: [[[str; 2]; 3]; 12] = [
+        [["o.-.o.-.o.-.o.-.", "oo-.oo-.oo-.oo-o"], ["....X.......X...", "....X.......X..o"], ["X...X...X...X...", "X...X...X...X..o"]]
+        [["..-...-...-...-.", "o.-oo.-oo.-oo.-o"], ["....x.......x...", "....x.......x.o."], ["X...X...X...X...", "X...X...X...X.x."]]
+        [["..x...x...x...x.", "..x...x...x...x."], ["............X...", "............X..."], ["X...X...X...X...", "X...X...X...X.X."]]
+        [["xoxxoxxoxxoxxoxo", "xoxoxxoxoxxoxoxx"], ["...o..x....o..x.", "....x..o..x..o.."], ["X..x..x...x.X...", "X..x..x.X...x..."]]
+        [["o.-.o.-o..-.o.-.", "o.-oo.-.o.-oo.-."], ["....X..o....X...", "....X....o..X..o"], ["X.........X.....", "X......x..X....."]]
+        [["x.x.x.x.x.x.x.x.", "x.x.x.-.x.x.x.x."], ["....X..o.o..X..o", "....X..o.o....X."], ["X.x.......xx....", "X.x...x...X....."]]
+        [["x...o.x...x.o.x.", "x..xo.x...x.o.xx"], ["........X.......", "........X.....o."], ["X.....x.........", "X..x......x....."]]
+        [["x.x.x.x.x.x.x.x.", "x.xox.x.x.xox.-."], ["....X.......X...", "....X..o.o..X..o"], ["X.........X.....", "X.....o...X....."]]
+        [["x.x.x.x.x.xxx.x.", "x.xxx.x.x.x.xxxx"], ["........X.......", "........X......o"], ["X......x..X.....", "X.....x...X..x.."]]
+        [["x.x.x.o.x.x.x.-.", "x.x.xo..x.x.x.o."], ["....X..o....X...", "....X....o..X..."], ["X......x..x.....", "X..x......x....."]]
+        [["x.x.x.x.x.x.x.x.", "x.x.x.x.x.x.x.-."], ["....X.......X...", "....X.......X.o."], ["X.xxX.xxX.xxX.xx", "XxxxX.x.XxxxX.x."]]
+        [["c...x...c...x...", "x...x...c...x..."], ["........X.......", "........X......o"], ["", ""]]
+    ]
+    let rng = seed
+    let k = style % 12
+    let m = s.meters(std.num.max(to + 1u32, s.used()))
+    let parts: [u32; 3] = [HAT, SNARE, KICK]
+    for p in 0..3u64 {
+        let .Some(c) = s.need(parts[p]) else { continue }
+        s.clear_bars(from, to, .Some(c))
+        for bar in from..to + 1u32 {
+            let last = (bar - from) % 4u32 == 3u32
+            let pat = if p == 2 && k == 11 { BREAKS[(bar % 4u32).to_u64()].clone() } else { kit[k][p][dice(mut rng, 2u32).to_u64()].clone() }
+            // Every fourth bar the snare turns the corner.
+            if last && p == 1 { pat = if k == 6 || k == 8 || k == 11 { "........X...oxXX" } else { "....X.....x.Xoxx" } }
+            if k == 10 && p == 0 && (bar - from) % 4u32 == 0u32 { pat = "c.x.x.x.x.x.x.x." }
+            hits(mut s, bar, c, pat, m[bar.to_u64()])
+            // Trap hats roll now and then.
+            if k == 8 && p == 0 && dice(mut rng, 2u32) == 0u32 {
+                let at = 6u32 + dice(mut rng, 4u32) * 2u32
+                for i in 1..4u32 { put(mut s, bar, at * STEP + i * 8u32, 8u32, c, 60u32, 0.35 + i.to_f32() * 0.12) }
+            }
+        }
+    }
+}
+
+/// The key nearest to `near` that is `pc` in some octave.
+fn close(pc: u32, near: u32) -> u32 {
+    let up = (pc % 12u32 + 12u32 - near % 12u32) % 12u32
+    if up <= 6u32 { near + up } else { near + up - 12u32 }
+}
+
+/// A chord as a keyboard player on a dance record holds it: the root low, the rest near middle C, moving as little as it can.
+fn voicing(c: Chord, last: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = [close(c.low, 50u32)]
+    let pcs: Vec<u32> = []
+    for i in 0..c.tones.len() { if i > 0 || c.tones.len() < 4 { pcs.push((c.root + c.tones[i]) % 12u32) } }
+    if c.tones.len() > 3 && c.color.len() > 0 { pcs.push((c.root + c.color[0]) % 12u32) }
+    for i in 0..pcs.len() {
+        let near = if i + 1 < last.len { last[i + 1] } else { 62u32 + i.to_u32() * 3u32 }
+        let key = close(pcs[i], std.num.clamp(near, 60u32, 72u32))
+        while key > 76u32 { key -= 12u32 }
+        while key < 57u32 { key += 12u32 }
+        if !out.contains(key) { out.push(key) }
+    }
+    out
+}
+
+/// Chords for one channel in a rhythm.
+pub fn Song.make_comp(mut s: Song, ch: u32, from: u32, to: u32, style: u64, seed: u32) {
+    let rng = seed
+    let k = style % 5
+    let pats: [[str; 2]; 5] = [
+        ["x...............", "x..............."], ["x..x..x....x....", "x..x..x...x..x.."], ["..x...x...x...x.", "..x...x...x...x."]
+        ["x.x.x.x.x.x.x.x.", "x.x.x.x.x.x.x.x."], ["x..x..x..x..x.x.", "x..x..x.x..x..x."]
+    ]
+    s.clear_bars(from, to, .Some(ch))
+    let m = s.meters(std.num.max(to + 1u32, s.used()))
+    let last: Vec<u32> = []
+    let take = dice(mut rng, 2u32).to_u64()
+    for bar in from..to + 1u32 {
+        let b: [u8] = pats[k][take]
+        let end_at = m[bar.to_u64()] * 4u32
+        for i in 0..end_at {
+            // A held chord starts again wherever the chord changes.
+            let fresh = false
+            for c in s.changes { if c.bar == bar && c.at == i * STEP { fresh = true } }
+            if b[i.to_u64()] == '.' && !(k == 0 && fresh) { continue }
+            let next = i + 1u32
+            while next < end_at && b[next.to_u64()] == '.' {
+                let turn = false
+                for c in s.changes { if k == 0 && c.bar == bar && c.at == next * STEP { turn = true } }
+                if turn { break }
+                next += 1u32
+            }
+            let keys = voicing(s.chord_at(bar, i * STEP), last)
+            let len = (next - i) * STEP
+            let hold = if k == 0 { len - 6u32 } else if k == 4 { len - 4u32 } else { std.num.min(len, 40u32) }
+            for key in keys { put(mut s, bar, i * STEP, hold, ch, key, if k == 0 { 0.62 } else if i % 4u32 == 0u32 { 0.76 } else { 0.68 }) }
+            last = move keys
+        }
+    }
+}
+
+/// A bass line under the chords.
+pub fn Song.make_bass(mut s: Song, ch: u32, from: u32, to: u32, style: u64, seed: u32) {
+    let rng = seed
+    let k = style % 6
+    s.clear_bars(from, to, .Some(ch))
+    let m = s.meters(std.num.max(to + 1u32, s.used()))
+    let acid: [[str; 2]; 2] = [["X.xoxx.xX.oxx.xo", "Xx.xo.xxXx.ox.x."], ["X..xXo.xx.X.xo.x", "X.x.xoX.x.xx.oXx"]]
+    let riff = dice(mut rng, 2u32).to_u64()
+    for bar in from..to + 1u32 {
+        let steps = m[bar.to_u64()] * 4u32
+        for i in 0..steps {
+            let c = s.chord_at(bar, i * STEP)
+            let root = close(c.low, 36u32)
+            while root > 41u32 { root -= 12u32 }
+            while root < 28u32 { root += 12u32 }
+            let at = i * STEP
+            match k {
+                0 => if i == 0u32 { put(mut s, bar, at, 7u32 * STEP, ch, root, 0.9) } else if i == 8u32 { put(mut s, bar, at, 5u32 * STEP, ch, root, 0.8) } else if i == 14u32 && dice(mut rng, 2u32) == 0u32 { put(mut s, bar, at, 40u32, ch, root + c.tones[2], 0.72) }
+                1 => if i % 4u32 == 2u32 { put(mut s, bar, at, 40u32, ch, root, 0.88) }
+                2 => if i % 2u32 == 0u32 { put(mut s, bar, at, 30u32, ch, if i % 4u32 == 2u32 { root + 12u32 } else { root }, 0.82) }
+                3 => if i % 4u32 != 0u32 { put(mut s, bar, at, 18u32, ch, if dice(mut rng, 7u32) == 0u32 { root + 12u32 } else { root }, 0.65 + (i % 4u32).to_f32() * 0.08) }
+                4 => {
+                    let turn = i == 0u32
+                    for q in s.changes { if q.bar == bar && q.at == at { turn = true } }
+                    if turn { let end = steps; for q in s.changes { if q.bar == bar && q.at > at && q.at / STEP < end { end = q.at / STEP } }; put(mut s, bar, at, (end - i) * STEP - 3u32, ch, root, 0.85) }
+                }
+                _ => {
+                    // Accents jump, slides overlap the next note, and the pattern stays the same so it can hypnotise.
+                    let x: u8 = std.bytes.of_str(acid[riff][(bar % 2u32).to_u64()])[i.to_u64()]
+                    if x == '.' { continue }
+                    let up = if x == 'o' { 12u32 } else if x == 'X' || i % 3u32 > 0u32 { 0u32 } else { c.tones[std.num.min(c.tones.len() - 1, 1 + riff)] }
+                    put(mut s, bar, at, if x == 'o' { 30u32 } else { 15u32 }, ch, root + up, if x == 'X' { 1.0 } else { 0.7 })
+                }
+            }
+        }
+    }
+}
+
+/// Sixteenths that run through the chord.
+pub fn Song.make_arp(mut s: Song, ch: u32, from: u32, to: u32, style: u64, seed: u32) {
+    let rng = seed
+    let k = style % 5
+    s.clear_bars(from, to, .Some(ch))
+    let bounce: [u32; 8] = [0u32, 2u32, 1u32, 3u32, 2u32, 4u32, 3u32, 5u32]
+    let m = s.meters(std.num.max(to + 1u32, s.used()))
+    for bar in from..to + 1u32 {
+        for i in 0..m[bar.to_u64()] * 4u32 {
+            let c = s.chord_at(bar, i * STEP)
+            let ix = match k { 0 => i % 6u32, 1 => 5u32 - i % 6u32, 2 => bounce[(i % 8u32).to_u64()], 3 => dice(mut rng, 6u32), _ => [0u32, 3u32, 2u32][(i % 3u32).to_u64()] + (if i >= 8u32 { 1u32 } else { 0u32 }) }
+            if k == 3 && dice(mut rng, 4u32) == 0u32 { continue }
+            let n = std.num.min(c.tones.len(), 4).to_u32()
+            let base = 60u32 + c.root
+            while base > 66u32 { base -= 12u32 }
+            put(mut s, bar, i * STEP, 20u32, ch, base + c.tones[(ix % n).to_u64()] + ix / n * 12u32, if i % 4u32 == 0u32 { 0.85 } else { 0.6 })
+        }
+    }
+}
+
+/// A two-bar idea that comes back with a new ending, on chord notes where the beat falls.
+pub fn Song.make_line(mut s: Song, ch: u32, from: u32, to: u32, style: u64, seed: u32) {
+    s.clear_bars(from, to, .Some(ch))
+    let rhythm: [[str; 2]; 4] = [
+        ["x...x.x.x.......", "x...x...x.x....."], ["x.xxx.x.x.xx.xx.", "xx.x.xx.x.x.xxx."], ["................", "x..x..x...x.x..."], ["x..x..x..x..x.x.", "x..x..x.x.x.x..."]
+    ]
+    let k = style % 4
+    let home: u32 = if s.tracks[ch.to_u64()].part == BASS { 43u32 } else { 72u32 }
+    let m = s.meters(std.num.max(to + 1u32, s.used()))
+    for bar in from..to + 1u32 {
+        let half = (bar - from) % 2u32
+        let ending = (bar - from) % 4u32 == 3u32
+        let rng = seed.wrapping_add(half * 977u32).wrapping_add(if ending { 5501u32 } else { 0u32 })
+        let pat: [u8] = rhythm[k][half.to_u64()]
+        let end_at = (m[bar.to_u64()] * 4u32).to_u64()
+        let key = home + 1u32 + dice(mut rng, 6u32)
+        for i in 0..end_at {
+            if pat[i] != 'x' { continue }
+            let next = i + 1
+            while next < end_at && pat[next] != 'x' { next += 1 }
+            let c = s.chord_at(bar, i.to_u32() * STEP)
+            let up = if key > home + 9u32 { false } else if key < home { true } else { dice(mut rng, 2u32) == 0u32 }
+            let strong = i % 8 == 0 || i == 0
+            let far = 1u32 + dice(mut rng, 4u32)
+            let best = key
+            for d in far..13u32 {
+                let x = if up { key + d } else { key - d }
+                if if strong { c.tones.contains((x + 12u32 - c.root) % 12u32) } else { s.in_key(x) } { best = x; break }
+            }
+            key = best
+            put(mut s, bar, i.to_u32() * STEP, std.num.min((next - i).to_u32(), 6u32) * STEP - 3u32, ch, key, if i % 4 == 0 { 0.85 } else { 0.7 })
+        }
+    }
+}
+
+/// A riff for low guitar under the chords. Notes of one step are palm-muted by the instrument,
+/// longer ones ring as power chords: root, fifth, octave.
+pub fn Song.make_riff(mut s: Song, ch: u32, from: u32, to: u32, style: u64, seed: u32) {
+    let rng = seed
+    s.clear_bars(from, to, .Some(ch))
+    let k = style % 5
+    let chugs: [str; 3] = ["o.oo.oo.o.ooP...", "oooo.oo.P..oo.o.", "o.o.P...o.ooP.o."]
+    let gallops: [str; 3] = ["o.ooo.ooo.ooP...", "o.ooo.ooP...o.oo", "o.ooP.o.o.ooP.o."]
+    let m = s.meters(std.num.max(to + 1u32, s.used()))
+    for bar in from..to + 1u32 {
+        let end_at = (m[bar.to_u64()] * 4u32).to_u64()
+        let pat: [u8] = match k { 0 => chugs[dice(mut rng, 3u32).to_u64()], 1 => gallops[dice(mut rng, 3u32).to_u64()], 2 => BREAKS[(bar % 4u32).to_u64()], 3 => "oooooooooooooooo", _ => "P..............." }
+        for i in 0..end_at {
+            if pat[i] == '.' { continue }
+            let c = s.chord_at(bar, i.to_u32() * STEP)
+            let root = close(c.low, 34u32)
+            while root > 38u32 { root -= 12u32 }
+            let at = i.to_u32() * STEP
+            if pat[i] == 'P' {
+                let end = i + 1
+                while end < end_at && pat[end] == '.' { end += 1 }
+                for up in [0u32, 7u32, 12u32] { put(mut s, bar, at, (end - i).to_u32() * STEP - 2u32, ch, root + up, 0.88) }
+            } else if k == 3 {
+                // Fast picked notes, let ring just long enough to run together.
+                let climb: [u32; 4] = [0u32, 1u32, 2u32, 1u32]
+                put(mut s, bar, at, STEP + 1u32, ch, root + 12u32 + c.tones[climb[i / 4].to_u64()], if i % 4 == 0 { 0.85 } else { 0.7 })
+            } else { put(mut s, bar, at, STEP - 4u32, ch, root, if i % 4 == 0 || k == 2 { 0.95 } else { 0.78 }) }
+        }
+    }
+}
+
+/// The moments a dance track turns on: the build that ends in a held breath, the hit that opens a drop, a fill, and a fall.
+pub fn Song.make_moment(mut s: Song, from: u32, to: u32, kind: u64) {
+    let m = s.meters(std.num.max(to + 1u32, s.used()))
+    match kind % 4 {
+        0 => {
+            let .Some(roll) = s.need(SNARE) else { return }
+            let .Some(up) = s.wearing("Riser") else { return }
+            s.clear_bars(from, to, .Some(roll))
+            s.clear_bars(from, to, .Some(up))
+            let bars = to - from + 1u32
+            for bar in from..to + 1u32 {
+                let left = to - bar
+                let beats = m[bar.to_u64()]
+                // Quarters, then eighths, then sixteenths, and silence for the last beat.
+                let gap = if bars >= 4u32 && left >= bars / 2u32 { 4u32 } else if left > 0u32 { 2u32 } else { 1u32 }
+                let i: u32 = 0u32
+                while i < beats * 4u32 {
+                    if left == 0u32 && i + 4u32 >= beats * 4u32 { break }
+                    let way = (bar - from).to_f32() / bars.to_f32() + i.to_f32() / 16.0 / bars.to_f32()
+                    put(mut s, bar, i * STEP, STEP, roll, 60u32, 0.25 + way * 0.55)
+                    i += gap
+                }
+            }
+            // One riser holds four bars at most, so a longer build starts it late.
+            let start = if bars > 4u32 { to - 3u32 } else { from }
+            put(mut s, start, 0u32, (to - start + 1u32) * BAR - 6u32, up, 60u32 + s.root % 12u32, 0.85)
+            // The kick lets go in the last bar.
+            if s.find_part(KICK) is .Some(k) { s.clear_bars(to, to, .Some(k)) }
+        }
+        1 => {
+            let .Some(boom) = s.wearing("Impact") else { return }
+            let .Some(wash) = s.wearing("White noise wash") else { return }
+            s.clear_bars(from, from, .Some(boom))
+            s.clear_bars(from, from, .Some(wash))
+            put(mut s, from, 0u32, BAR, boom, 60u32, 1.0)
+            put(mut s, from, 0u32, BAR, wash, 60u32, 0.8)
+        }
+        2 => {
+            let .Some(roll) = s.need(SNARE) else { return }
+            let kept: Vec<Note> = []
+            for n in s.notes { if !(n.bar == to && n.ch == roll && n.at >= 192u32) { kept.push(n) } }
+            s.notes = move kept
+            let b: [u8] = "x.xxxxXX"
+            for i in 0..8u32 { if b[i.to_u64()] != '.' { put(mut s, to, 192u32 + i * STEP, STEP, roll, if i % 4u32 == 3u32 { 57u32 } else { 60u32 }, 0.5 + i.to_f32() * 0.06) } }
+        }
+        _ => {
+            let .Some(down) = s.wearing("Downlifter") else { return }
+            s.clear_bars(from, to, .Some(down))
+            put(mut s, from, 0u32, std.num.min(to - from + 1u32, 4u32) * BAR - 6u32, down, 60u32, 0.8)
+        }
+    }
+}
+
+/// Doubles a melody on another channel, a third or fourth below, from notes of the chord.
+pub fn Song.harmonise(mut s: Song, src: u32, dst: u32, from: u32, to: u32) {
+    s.clear_bars(from, to, .Some(dst))
+    let more: Vec<Note> = []
+    for n in s.notes {
+        if n.ch != src || n.bar < from || n.bar > to { continue }
+        let c = s.chord_at(n.bar, n.at)
+        let key = n.key - 4u32
+        for d in 3..9u32 { let pc = (n.key - d + 12u32 - c.root) % 12u32; if c.tones.contains(pc) || c.color.contains(pc + 12u32) { key = n.key - d; break } }
+        more.push(Note { ch: dst, key, vel: n.vel * 0.88, ..n })
+    }
+    for n in more { if s.notes.len() < MAX_NOTES { s.notes.push(n) } }
+}
+
+/// Loosens timing and loudness, leaving the kick where it is.
+pub fn Song.humanize(mut s: Song, from: u32, to: u32, seed: u32) {
+    let rng = seed
+    for i in 0..s.notes.len() {
+        let n = s.notes[i]
+        if n.bar < from || n.bar > to || n.key >= CLIP { continue }
+        let v = n.vel + (dice(mut rng, 100u32).to_f32() / 100.0 - 0.5) * 0.22
+        n.vel = std.num.clamp(v, 0.15, 1.0)
+        if s.tracks[n.ch.to_u64()].part != KICK { n.at = std.num.min(n.at + dice(mut rng, 4u32), BAR - 1u32) }
+        s.notes[i] = n
+    }
+}
+
+/// Moves the pitched notes of one channel by `by` semitones.
+pub fn Song.shift(mut s: Song, from: u32, to: u32, ch: u32, by: i32) {
+    if s.tracks[ch.to_u64()].drums() { return }
+    for i in 0..s.notes.len() {
+        let n = s.notes[i]
+        if n.ch == ch && n.bar >= from && n.bar <= to && n.key < CLIP {
+            n.key = std.num.clamp(n.key.to_i32() + by, 12, 108).to_u32()
+            s.notes[i] = n
+        }
+    }
+}

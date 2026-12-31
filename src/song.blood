@@ -1,0 +1,785 @@
+/// The song: a timeline of bars, any number of channels, the chords, and how each part should feel.
+namespace seahawk
+
+pub const MAX_TRACKS: u64 = 128
+pub const MAX_BARS: u32 = 512u32
+/// Notes in one song; the audio thread has room for twice as many, since a double-time feel plays some twice.
+pub const MAX_NOTES: u64 = 30000
+/// Ticks a bar has room for. A bar with fewer beats uses the front of it.
+pub const BAR: u32 = 384u32
+pub const BEAT: u32 = 96u32
+pub const STEP: u32 = 24u32
+/// The file format. Files from before channels were free are 1.
+pub const VERSION: u32 = 3u32
+/// As a last track, stands for however many there are.
+pub const ALL: u32 = 9999u32
+
+/// `at` counts ticks from the start of `bar`; a sixteenth is 24 ticks. `art` is how it is played.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Note {
+    pub bar: u32
+    pub at: u32
+    pub len: u32 = 24u32
+    pub ch: u32
+    pub key: u32 = 60u32
+    pub vel: f32 = 0.8
+    pub art: u32 = 0u32
+}
+
+pub const ARTS: [str; 6] = ["Plain", "Fall", "Scoop", "Doit", "Shake", "Growl"]
+
+/// One channel: its instrument, mixer settings, eight knobs (0 to 1) and stack of effects.
+@derive(std.Json)
+pub struct Track {
+    pub name: str = ""
+    pub part: u32 = 4u32
+    pub tint: u32 = 0u32
+    pub kind: u32
+    pub preset: str
+    pub mute: bool = false
+    pub solo: bool = false
+    pub vol: f32 = 0.7
+    pub pan: f32 = 0.0
+    pub rev: f32 = 0.0
+    pub dly: f32 = 0.0
+    pub knobs: Vec<f32>
+    /// The name of a sound made for this channel; otherwise it goes by its instrument.
+    pub made: str = ""
+    /// Its effects, from the first the sound passes through to the last.
+    pub layers: Vec<Layer> = []
+    /// How songs before version 3 kept pedals and one filter. They are read, turned into layers, and left empty.
+    pub pedals: u32 = 0u32
+    pub fx: Vec<f32> = []
+    pub filter: u32 = 0u32
+    pub cut: f32 = 0.7
+    pub res: f32 = 0.3
+    pub sway: f32 = 0.0
+    pub rate: f32 = 0.45
+}
+
+@derive(std.Json)
+pub struct Section { pub bar: u32, pub name: str }
+
+/// A chord symbol, and where it starts.
+@derive(std.Json, Eq)
+pub struct Change { pub bar: u32, pub at: u32 = 0u32, pub name: str }
+
+/// How a group of bars is played. The notes stay as written; the timing, tempo, meter, key and
+/// strength change around them, so a feel can be tried and taken away again.
+@derive(std.Json, Eq)
+pub struct Feel {
+    pub from: u32
+    pub to: u32
+    pub name: str
+    /// 0 straight, 0.67 triplets, 1 dotted; `fine` swings sixteenths in place of eighths.
+    pub swing: f32 = 0.0
+    pub fine: bool = false
+    /// How far the players sit behind the drums, and how much their timing and touch vary.
+    pub lay: f32 = 0.0
+    pub loose: f32 = 0.1
+    /// Speed, where 1 is the tempo of the song.
+    pub pace: f32 = 1.0
+    /// How the strength moves from the first bar to the last, -1 to 1.
+    pub rise: f32 = 0.0
+    /// The filter over the whole mix: above 0 it starts closed and opens up, below 0 the lows thin out towards the end.
+    pub sweep: f32 = 0.0
+    /// Semitones everything but the drums moves up or down.
+    pub lift: i32 = 0
+    /// 0 as written, 1 the rhythm section doubles up, 2 the drums play half time.
+    pub time: u32 = 0u32
+    /// 2, 3 or 4 beats in a bar; 5 is a bar of three and a bar of two.
+    pub beats: u32 = 4u32
+}
+
+/// An effect played on the pads: it is held over the whole mix from `at` in `bar`, for `len` ticks.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Move { pub bar: u32, pub at: u32, pub len: u32 = 24u32, pub kind: u32 = 1u32, pub amount: f32 = 1.0 }
+
+/// A recording. A note on a recording's channel plays it: the key of the note is its number. `data` is the
+/// sound itself, which only files to share hold; the app keeps it in its own folder.
+@derive(Eq, std.Json)
+pub struct Clip { pub id: u32, pub name: str = "", pub secs: f32 = 0.0, pub data: str = "" }
+
+/// Numbers of recordings start here, far above any key.
+pub const CLIP: u32 = 1000u32
+/// The most effects from the pads that one song keeps.
+const MOST_MOVES: u64 = 4000
+
+@derive(std.Json)
+pub struct Song {
+    pub app: str = "Heartbeat"
+    pub version: u32 = 1u32
+    pub title: str = ""
+    pub bpm: f32 = 122.0
+    pub swing: f32 = 0.0
+    /// Swing moves sixteenths instead of eighths. Older songs were made that way.
+    pub fine: bool = true
+    /// The groove of the whole song where a bar has no feel of its own, as in `Feel`.
+    pub lay: f32 = 0.0
+    pub loose: f32 = 0.0
+    pub time: u32 = 0u32
+    /// Effects on the whole mix.
+    pub looks: Vec<Layer> = []
+    pub root: u32 = 9u32
+    pub scale: u32 = 0u32
+    pub master: f32 = 0.8
+    pub duck: f32 = 0.45
+    pub echo: f32 = 0.35
+    pub room: f32 = 0.6
+    pub bars: u32 = 16u32
+    pub tracks: Vec<Track> = []
+    pub sections: Vec<Section> = []
+    pub changes: Vec<Change> = []
+    pub feels: Vec<Feel> = []
+    /// Effects played on the pads, and recordings.
+    pub moves: Vec<Move> = []
+    pub clips: Vec<Clip> = []
+    /// The energy the person drew for each bar, 0 to 1. Empty when nothing is drawn.
+    pub energy: Vec<f32> = []
+    /// What the song started from, so that its first choices can be gone back to. One at most.
+    pub start: Vec<Start> = []
+    /// Channels an answer wants gone, held only while the answer runs.
+    pub gone: Vec<u32> = []
+    pub notes: Vec<Note> = []
+}
+
+pub fn Track.wear(mut t: Track, p: Preset) {
+    // A recording has no instrument to change.
+    if t.is_tape() { return }
+    t.kind = p.kind
+    t.preset = p.name.clone()
+    // An instrument that can do the job keeps it; a drum on a horn's channel becomes a drum.
+    if t.drums() || t.part == KICK || t.part == SNARE || t.part == HAT || t.part == RIDE || t.part == PERC || p.part == BASS || t.part == BASS { t.part = p.part }
+    t.made = ""
+    // The effects of the old instrument go with it. Those the person added stay on top.
+    let stack = pedal_layers(p.pedals, p.fx)
+    for l in t.layers { if !l.own { let _ = stack_on(mut stack, l.clone()) } }
+    t.layers = move stack
+    t.knobs.clear()
+    for x in p.k { t.knobs.push(x) }
+}
+
+/// Whether this channel plays recordings.
+pub fn Track.is_tape(t: Track) -> bool { t.kind == seahawk.dsp.K_CLIP }
+
+/// A channel for recordings, plain and in the middle.
+pub fn Track.tape(name: str, tint: u32) -> Track {
+    Track { name: name.clone(), part: TAPE, tint, kind: seahawk.dsp.K_CLIP, preset: "Recording", knobs: [0.5, 0.3, 1.0, 0.0, 0.0, 0.0, 0.1, 0.0], vol: 0.75, rev: 0.12 }
+}
+
+pub fn Track.drums(t: Track) -> bool { seahawk.dsp.is_drum(t.kind) }
+
+/// A channel playing `p`, at rest in the mix.
+pub fn Track.of(p: Preset, tint: u32) -> Track {
+    let t = Track { name: p.name.clone(), part: p.part, tint, kind: p.kind, preset: "", knobs: [], vol: p.vol, rev: p.rev }
+    t.wear(p)
+    t.part = p.part
+    if t.drums() { t.rev = p.rev * 0.6 }
+    if p.part == BASS || p.part == KICK { t.rev = 0.05 }
+    t
+}
+
+pub fn sound(name: str) -> Preset { find_sound(name) ?? sounds()[0].clone() }
+
+/// An empty song with a club set-up.
+pub fn Song.fresh() -> Song {
+    let s = Song { version: VERSION, bpm: 124.0, fine: true, root: 9u32, scale: 0u32, duck: 0.5, echo: 0.35, room: 0.6 }
+    let desk: [(str, str, f32); 7] = [("Kick", "909 kick", 0.0), ("Clap", "909 clap", 0.0), ("Hats", "909 hats", 0.1), ("Bass", "Disco pulse bass", 0.0), ("Chords", "Future chords", 0.0), ("Pluck", "Midnight pluck", -0.2), ("Lead", "Festival lead", 0.0)]
+    for i in 0..desk.len {
+        let t = Track.of(sound(desk[i].1), i.to_u32())
+        t.name = desk[i].0.clone()
+        t.pan = desk[i].2
+        s.tracks.push(move t)
+    }
+    s.tracks[3].vol = 0.6
+    s.tracks[4].vol = 0.5
+    s.tracks[6].vol = 0.8
+    s.tracks[5].dly = 0.25
+    s
+}
+
+/// The first channel with this part, if there is one.
+pub fn Song.find_part(s: Song, part: u32) -> Option<u32> {
+    for i in 0..s.tracks.len() { if s.tracks[i].part == part { return .Some(i.to_u32()) } }
+    .None
+}
+
+/// A colour no neighbour has.
+fn Song.next_tint(s: Song) -> u32 {
+    let best: u32 = 0u32
+    let least: u64 = 9999
+    for c in 0..12u32 {
+        let n: u64 = 0
+        for t in s.tracks { if t.tint == c { n += 1 } }
+        if n < least { least = n; best = c }
+    }
+    best
+}
+
+/// Adds a channel at the end and returns its number, or nothing when the song is full.
+pub fn Song.add_track(mut s: Song, p: Preset, name: str) -> Option<u32> {
+    if s.tracks.len() >= MAX_TRACKS { return .None }
+    let t = Track.of(p, s.next_tint())
+    t.name = s.free_name(if name.trim().len() > 0 { name.trim() } else { p.name.clone() })
+    s.tracks.push(move t)
+    .Some((s.tracks.len() - 1).to_u32())
+}
+
+/// `name`, with a number behind it when a channel already has it.
+fn Song.free_name(s: Song, name: str) -> str {
+    let base = short(name, 20)
+    // "Trumpet 2" copied becomes "Trumpet 3", not "Trumpet 2 2".
+    let b: [u8] = base
+    let n = b.len
+    while n > 0 && b[n - 1] >= '0' && b[n - 1] <= '9' { n -= 1 }
+    if n > 1 && n < b.len && b[n - 1] == ' ' { base = base[0..n - 1].clone() }
+    let out = base.clone()
+    for i in 2..200u32 {
+        let taken = false
+        for t in s.tracks { if t.name == out { taken = true } }
+        if !taken { return out }
+        out = "$base $i"
+    }
+    out
+}
+
+fn short(text: str, most: u64) -> str {
+    let x = text.replace("\n", " ").trim()
+    if x.len() <= most { x } else { x[0..x.floor_char_boundary(most)].clone() }
+}
+
+/// Copies a channel with its sound and effects, and its notes too when asked. The copy comes right after it, or at the end.
+pub fn Song.copy_track(mut s: Song, i: u32, notes: bool, end: bool) -> bool {
+    if s.tracks.len() >= MAX_TRACKS || i.to_u64() >= s.tracks.len() { return false }
+    let t = s.tracks[i.to_u64()].clone()
+    t.name = s.free_name(t.name)
+    t.tint = s.next_tint()
+    t.solo = false
+    let to = if end { s.tracks.len().to_u32() } else { i + 1u32 }
+    let list: Vec<Track> = []
+    if end { list = s.tracks.clone(); list.push(t.clone()) } else { for k in 0..s.tracks.len() { list.push(s.tracks[k].clone()); if k == i.to_u64() { list.push(t.clone()) } } }
+    s.tracks = move list
+    let more: Vec<Note> = []
+    for k in 0..s.notes.len() {
+        let n = s.notes[k]
+        if n.ch == i && notes { more.push(Note { ch: to, ..n }) }
+        if n.ch >= to { s.notes[k] = Note { ch: n.ch + 1u32, ..n } }
+    }
+    for n in more { if s.notes.len() < MAX_NOTES { s.notes.push(n) } }
+    true
+}
+
+/// Takes a channel and its notes out of the song. The last one stays.
+pub fn Song.drop_track(mut s: Song, i: u32) -> bool {
+    if s.tracks.len() < 2 || i.to_u64() >= s.tracks.len() { return false }
+    let _ = s.tracks.remove(i.to_u64()) ?? Track { kind: 4u32, preset: "", knobs: [] }
+    let kept: Vec<Note> = []
+    for n in s.notes { if n.ch != i { kept.push(if n.ch > i { Note { ch: n.ch - 1u32, ..n } } else { n }) } }
+    s.notes = move kept
+    true
+}
+
+/// Turns a song from before channels were free into one of today: ten fixed tracks, one of them a voice.
+fn Song.modernise(mut s: Song) {
+    let names: [str; 10] = ["Kick", "Snare", "Hats", "Bass", "Chords", "Arp", "Lead", "Voice", "Riff gtr", "Lead gtr"]
+    let parts: [u32; 10] = [KICK, SNARE, HAT, BASS, COMP, ARP, LEAD, LEAD, RIFF, LEAD]
+    for i in 0..std.num.min(s.tracks.len(), 10) {
+        s.tracks[i].name = names[i].clone()
+        s.tracks[i].part = parts[i]
+        s.tracks[i].tint = i.to_u32()
+    }
+    if s.tracks.len() > 7 { let _ = s.drop_track(7u32) } else {
+        let kept: Vec<Note> = []
+        for n in s.notes { if n.ch < 7u32 { kept.push(n) } }
+        s.notes = move kept
+    }
+    s.version = VERSION
+}
+
+/// Puts a song read from outside into a state the rest of the app can trust.
+pub fn Song.mend(mut s: Song) {
+    if s.version < 2u32 { s.modernise() }
+    s.app = "Heartbeat"
+    s.gone.clear()
+    s.version = VERSION
+    s.title = short(s.title, 60)
+    s.bpm = std.num.clamp(safe(s.bpm, 122.0), 40.0, 320.0)
+    s.swing = unit(s.swing)
+    s.master = unit(s.master)
+    s.duck = unit(s.duck)
+    s.echo = std.num.clamp(safe(s.echo, 0.35), 0.0, 0.9)
+    s.room = unit(s.room)
+    s.lay = unit(s.lay)
+    s.loose = unit(s.loose)
+    if s.time > 2u32 { s.time = 0u32 }
+    mend_layers(mut s.looks)
+    s.root = s.root % 12u32
+    s.scale = if s.scale.to_u64() < SCALES.len { s.scale } else { 0u32 }
+    s.bars = std.num.clamp(s.bars, 1u32, MAX_BARS)
+    if s.tracks.is_empty() { s.tracks = Song.fresh().tracks.clone() }
+    s.tracks.truncate(MAX_TRACKS)
+    for i in 0..s.tracks.len() {
+        let t = s.tracks[i].clone()
+        t.name = short(t.name, 24)
+        t.preset = short(t.preset, 24)
+        if t.name.len() == 0 { t.name = if t.preset.len() > 0 { t.preset.clone() } else { "Channel ${i + 1}" } }
+        if t.kind == 5u32 || t.kind >= seahawk.dsp.KINDS { t.kind = 4u32 }
+        if t.is_tape() { t.part = TAPE } else if t.part > RISE { t.part = COMP }
+        t.tint = t.tint % 12u32
+        while t.knobs.len() < 8 { t.knobs.push(if t.kind < 4u32 { 0.0 } else { 0.5 }) }
+        t.knobs.truncate(8)
+        for k in 0..8u64 { t.knobs[k] = unit(t.knobs[k]) }
+        if t.pedals != 0u32 || t.filter != 0u32 {
+            while t.fx.len() < 10 { t.fx.push(0.5) }
+            let stack = pedal_layers(t.pedals, t.fx)
+            if t.filter > 0u32 && t.filter < 4u32 {
+                // The filter stood after the drives and before what moves and spreads the sound.
+                let at: u64 = 0
+                for l in stack { let k = l.parts[0].kind; if k == 7u32 || k == 1u32 || k == 2u32 || k == 3u32 || k == 9u32 { at += 1 } }
+                let _: Option<()> = try stack.insert(at, Layer { name: "${EFFECTS[(t.filter + 10u32).to_u64()]} filter", parts: [Part { kind: t.filter + 10u32, p: [t.cut, t.res, t.sway, t.rate] }] })
+            }
+            for l in t.layers { stack.push(l.clone()) }
+            t.layers = move stack
+        }
+        t.pedals = 0u32
+        t.filter = 0u32
+        t.fx.clear()
+        mend_layers(mut t.layers)
+        t.made = short(t.made, 24)
+        t.vol = unit(t.vol)
+        t.rev = unit(t.rev)
+        t.dly = unit(t.dly)
+        t.pan = std.num.clamp(safe(t.pan, 0.0), -1.0, 1.0)
+        s.tracks[i] = move t
+    }
+    let kept: Vec<Note> = []
+    for n in s.notes { if tidy(n) is .Some(m) { if m.ch.to_u64() < s.tracks.len() && kept.len() < MAX_NOTES && s.fits(m) { kept.push(m) } } }
+    s.notes = move kept
+    let moves = s.moves.clone()
+    s.moves.clear()
+    for m in moves { s.put_move(m) }
+    s.energy.truncate(MAX_BARS.to_u64())
+    for i in 0..s.energy.len() { s.energy[i] = unit(s.energy[i]) }
+    s.start.truncate(1)
+    let names: Vec<Section> = []
+    for q in s.sections { if q.bar < MAX_BARS && q.name.trim().len() > 0 && names.len() < 64 { names.push(Section { bar: q.bar, name: short(q.name, 24) }) } }
+    s.sections = move names
+    let list: Vec<Change> = []
+    for c in s.changes { if c.bar < MAX_BARS && c.at < BAR && list.len() < 2048 && Chord.read(c.name).is_some() { list.push(Change { bar: c.bar, at: c.at, name: short(c.name, 12) }) } }
+    s.changes = move list
+    s.sort_changes()
+    let feels = s.feels.clone()
+    s.feels.clear()
+    for f in feels { if s.feels.len() < 128 { s.set_feel(f.clone()) } }
+}
+
+/// Whether a note can be on its channel: recordings on a channel for them, and only there.
+fn Song.fits(s: Song, n: Note) -> bool {
+    if (n.key >= CLIP) != s.tracks[n.ch.to_u64()].is_tape() { return false }
+    if n.key < CLIP { return true }
+    for c in s.clips { if c.id == n.key { return true } }
+    false
+}
+
+/// How long a recording is in ticks at the tempo of the song.
+pub fn Song.clip_len(s: Song, id: u32) -> u32 {
+    for c in s.clips { if c.id == id { return std.num.max((c.secs * s.bpm / 60.0 * 96.0).to_u32(), 1u32) } }
+    BAR
+}
+
+/// How late a tune comes in, in ticks: 0 when it meets the beat. It is late when no bar has a note on its
+/// first beat, or one that is held into it, and most bars start at the same point shortly after.
+pub fn late_by(notes: [Note]) -> u32 {
+    let used: u32 = 0u32
+    for n in notes { used = std.num.max(used, n.bar + 1u32 + (n.at + n.len) / BAR) }
+    let first = Vec.filled<u32>(used.to_u64() + 1, 9999u32)
+    let off = true
+    for n in notes {
+        let b = n.bar.to_u64()
+        first[b] = std.num.min(first[b], n.at)
+        for k in 1u32..(n.at + n.len + BAR - 12u32) / BAR { first[b + k.to_u64()] = 0u32 }
+        if n.at % 96u32 != 48u32 { off = false }
+    }
+    // Chords on every off-beat are a style of their own.
+    if off || notes.len < 3 { return 0u32 }
+    let hits: [u32; 13] = [0u32; 13]
+    let bars: u32 = 0u32
+    for a in first {
+        if a == 9999u32 { continue }
+        bars += 1u32
+        if a < 6u32 { return 0u32 }
+        if a <= 72u32 { hits[(a / 6u32).to_u64()] += 1u32 }
+    }
+    let best: u64 = 0
+    for i in 1..13u64 { if hits[i] > hits[best] { best = i } }
+    if bars == 0u32 || hits[best] * 2u32 < bars { return 0u32 }
+    best.to_u32() * 6u32
+}
+
+/// Moves a tune that comes in late onto the beat, as a whole, so that its rhythm stays.
+pub fn on_beat(notes: Vec<Note>) -> Vec<Note> {
+    let by = late_by(notes)
+    let out: Vec<Note> = []
+    for n in notes { out.push(Note { at: if n.at >= by { n.at - by } else { 0u32 }, ..n }) }
+    out
+}
+
+/// Whether a channel carries a tune or chords. Drums, effects and basses may well stay off the beat.
+fn Song.tuned(s: Song, c: u64) -> bool { let p = s.tracks[c].part; !s.tracks[c].drums() && !s.tracks[c].is_tape() && (p == COMP || p == ARP || p == LEAD) }
+
+/// The notes of one channel.
+pub fn Song.notes_of(s: Song, ch: u32) -> Vec<Note> { let out: Vec<Note> = []; for n in s.notes { if n.ch == ch { out.push(n) } }; out }
+
+/// Lines up every tune that comes in late. Returns their names.
+pub fn Song.line_up(mut s: Song) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in 0..s.tracks.len() {
+        if !s.tuned(c) { continue }
+        let ch = c.to_u32()
+        let mine = s.notes_of(ch)
+        if late_by(mine) == 0u32 { continue }
+        let kept: Vec<Note> = []
+        for n in s.notes { if n.ch != ch { kept.push(n) } }
+        for n in on_beat(mine) { kept.push(n) }
+        s.notes = move kept
+        out.push(s.tracks[c].name.clone())
+    }
+    out
+}
+
+/// Puts an effect in the song. One of the same kind that is already there makes room.
+pub fn Song.put_move(mut s: Song, m0: Move) {
+    let m = m0
+    if m.bar >= MAX_BARS || m.at >= BAR || m.kind == 0u32 || m.kind.to_u64() >= seahawk.dsp.PUNCHES { return }
+    m.len = std.num.clamp(m.len, 6u32, BAR * 64u32)
+    m.amount = std.num.clamp(safe(m.amount, 1.0), -1.0, 1.0)
+    let a = m.bar * BAR + m.at
+    let kept: Vec<Move> = []
+    for q in s.moves { let b = q.bar * BAR + q.at; if q.kind != m.kind || b >= a + m.len || b + q.len <= a { kept.push(q) } }
+    if kept.len() < MOST_MOVES { kept.push(m) }
+    s.moves = move kept
+}
+
+fn safe(x: f32, other: f32) -> f32 { if std.f32.is_finite(x) { x } else { other } }
+pub fn unit(x: f32) -> f32 { std.num.clamp(safe(x, 0.0), 0.0, 1.0) }
+
+/// Clamps a note into range, or drops it when it lies outside the song.
+pub fn tidy(n: Note) -> Option<Note> {
+    if n.bar >= MAX_BARS || n.at >= BAR || n.ch.to_u64() >= MAX_TRACKS { return .None }
+    .Some(Note { len: std.num.clamp(n.len, 3u32, BAR * 4u32), key: if n.key >= CLIP { n.key } else { std.num.clamp(n.key, 12u32, 108u32) }, vel: std.num.clamp(safe(n.vel, 0.8), 0.05, 1.0), art: if n.art < 6u32 { n.art } else { 0u32 }, ..n })
+}
+
+/// Gives a group of bars a feel. Bars it covers leave the feel they had.
+pub fn Song.set_feel(mut s: Song, f0: Feel) {
+    let f = f0.clone()
+    if f.from >= MAX_BARS || f.to < f.from { return }
+    f.to = std.num.min(f.to, MAX_BARS - 1u32)
+    f.name = short(f.name, 20)
+    f.swing = unit(f.swing)
+    f.lay = unit(f.lay)
+    f.loose = unit(f.loose)
+    f.pace = std.num.clamp(safe(f.pace, 1.0), 0.4, 2.5)
+    f.rise = std.num.clamp(safe(f.rise, 0.0), -1.0, 1.0)
+    f.sweep = std.num.clamp(safe(f.sweep, 0.0), -1.0, 1.0)
+    f.lift = std.num.clamp(f.lift, -12, 12)
+    if f.time > 2u32 { f.time = 0u32 }
+    f.beats = std.num.clamp(f.beats, 2u32, 5u32)
+    s.clear_feel(f.from, f.to)
+    let at = f.from
+    let out: Vec<Feel> = []
+    let placed = false
+    for g in s.feels { if !placed && g.from > at { out.push(f.clone()); placed = true }; out.push(g.clone()) }
+    if !placed { out.push(move f) }
+    s.feels = move out
+}
+
+pub fn Song.clear_feel(mut s: Song, from: u32, to: u32) {
+    let out: Vec<Feel> = []
+    for g in s.feels {
+        if g.to < from || g.from > to { out.push(g.clone()); continue }
+        if g.from < from { let a = g.clone(); a.to = from - 1u32; out.push(move a) }
+        if g.to > to { let b = g.clone(); b.from = to + 1u32; out.push(move b) }
+    }
+    s.feels = move out
+}
+
+/// The feel a bar is played with.
+pub fn Song.feel_at(s: Song, bar: u32) -> Option<Feel> {
+    for f in s.feels { if bar >= f.from && bar <= f.to { return .Some(f.clone()) } }
+    .None
+}
+
+/// Beats in every bar up to `bars`.
+pub fn Song.meters(s: Song, bars: u32) -> Vec<u32> {
+    let out = Vec.filled<u32>(bars.to_u64(), 4u32)
+    for f in s.feels {
+        for b in f.from..std.num.min(f.to + 1u32, bars) { out[b.to_u64()] = if f.beats == 5u32 { if (b - f.from) % 2u32 == 0u32 { 3u32 } else { 2u32 } } else { f.beats } }
+    }
+    out
+}
+
+/// The tick each bar starts at when the song plays, and one more for the end.
+pub fn Song.starts(s: Song) -> Vec<u32> {
+    let bars = std.num.max(s.bars, s.used())
+    let m = s.meters(bars)
+    let out: Vec<u32> = [0u32]
+    let at: u32 = 0u32
+    for b in m { at += b * BEAT; out.push(at) }
+    out
+}
+
+/// Bar and tick within it for a place in played ticks.
+pub fn bar_of(starts: [u32], tick: f64) -> (u32, f32) {
+    if starts.len < 2 || tick < 0.0 { return (0u32, 0.0) }
+    let lo: u64 = 0
+    let hi = starts.len - 1
+    while lo + 1 < hi { let m = (lo + hi) / 2; if starts[m].to_f64() <= tick { lo = m } else { hi = m } }
+    (lo.to_u32(), (tick - starts[lo].to_f64()).to_f32())
+}
+
+/// How long the song takes, in seconds.
+pub fn Song.seconds(s: Song) -> f64 {
+    let starts = s.starts()
+    let all: f64 = 0.0
+    for b in 0..starts.len() - 1 {
+        let pace: f32 = 1.0
+        for f in s.feels { if b.to_u32() >= f.from && b.to_u32() <= f.to { pace = f.pace } }
+        all += (starts[b + 1] - starts[b]).to_f64() / 96.0 * 60.0 / (s.bpm * pace).to_f64()
+    }
+    all
+}
+
+/// Takes the pad effects that start in these bars out.
+pub fn Song.clear_moves(mut s: Song, from: u32, to: u32) {
+    let kept: Vec<Move> = []
+    for m in s.moves { if m.bar < from || m.bar > to { kept.push(m) } }
+    s.moves = move kept
+}
+
+pub fn Song.clear_bars(mut s: Song, from: u32, to: u32, ch: Option<u32>) {
+    let kept: Vec<Note> = []
+    for n in s.notes {
+        let hit = n.bar >= from && n.bar <= to && (match ch { .Some(c) => c == n.ch, .None => true })
+        if !hit { kept.push(n) }
+    }
+    s.notes = move kept
+}
+
+pub fn Song.bar_empty(s: Song, bar: u32) -> bool {
+    for n in s.notes { if n.bar == bar { return false } }
+    true
+}
+
+/// Number of bars up to the last note.
+pub fn Song.used(s: Song) -> u32 {
+    let last: u32 = 0u32
+    for n in s.notes {
+        // A recording lasts for as long as it is.
+        let end = if n.key >= CLIP { std.num.min(n.bar + (n.at + s.clip_len(n.key) + BAR - 1u32) / BAR, MAX_BARS) } else { n.bar + 1u32 }
+        if end > last { last = end }
+    }
+    last
+}
+
+/// Empty bars that lie between the first and last bar with notes.
+pub fn Song.gaps(s: Song, from: u32, to: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for b in from..to + 1u32 { if s.bar_empty(b) { out.push(b) } }
+    out
+}
+
+pub fn Song.audible(s: Song, i: u64) -> bool {
+    let any = false
+    for t in s.tracks { if t.solo { any = true } }
+    if any { s.tracks[i].solo } else { !s.tracks[i].mute }
+}
+
+/// Moves a tick within a bar to where a swinging player puts it.
+fn swung(at: u32, swing: f32, fine: bool) -> f32 {
+    let window: f32 = if fine { 48.0 } else { 96.0 }
+    let half = window * 0.5
+    let mid = half * (1.0 + swing * 0.5)
+    let x = at.to_f32()
+    let base = std.f32.floor(x / window) * window
+    let p = x - base
+    base + (if p < half { p * mid / half } else { mid + (p - half) * (window - mid) / half })
+}
+
+/// A number from 0 to 1 that belongs to one note, so a loose feel is the same every time it plays.
+@overflow(wrap)
+fn chance(n: Note, k: u32) -> f32 {
+    let x = (n.bar * 7919u32 + n.at * 31u32 + n.ch * 104729u32 + n.key * 1299709u32 + k * 15485863u32) * 2654435761u32
+    x = (x ^ (x >> 15u32)) * 2246822519u32
+    ((x >> 8u32) % 65536u32).to_f32() / 65536.0
+}
+
+/// Whether swing should move sixteenths. A song whose drums and bass hardly play any swings its eighths
+/// instead, since that is where its off-beats are.
+pub fn Song.sixteenths(s: Song) -> bool {
+    let quick: u64 = 0
+    let all: u64 = 0
+    for n in s.notes {
+        let t = s.tracks[n.ch.to_u64()].part
+        if !(t == KICK || t == SNARE || t == HAT || t == RIDE || t == PERC || t == BASS) { continue }
+        all += 1
+        if n.at % 48u32 >= 18u32 && n.at % 48u32 <= 30u32 { quick += 1 }
+    }
+    quick * 6 > all
+}
+
+/// Gives the whole song a groove. Feels that had none of their own, or only repeated the song's, follow it.
+pub fn Song.groove(mut s: Song, swing: f32, lay: f32, loose: f32) {
+    for i in 0..s.feels.len() {
+        let f = s.feels[i].clone()
+        if f.swing == s.swing && f.lay == s.lay && f.loose == s.loose && f.name != "Straight" { f.swing = 0.0; f.lay = 0.0; f.loose = 0.0; s.feels[i] = move f }
+    }
+    s.fine = s.sixteenths()
+    s.swing = unit(swing)
+    s.lay = unit(lay)
+    s.loose = unit(loose)
+}
+
+/// A feel as it is played: without a groove of its own it takes the song's. "Straight" stays straight.
+pub fn Song.played(s: Song, move f: Feel) -> Feel {
+    if f.swing == 0.0 && f.lay == 0.0 && f.loose == 0.0 && f.name != "Straight" { f.swing = s.swing; f.fine = s.fine; f.lay = s.lay; f.loose = s.loose }
+    f
+}
+
+/// The numbers of a feel, without its name, for the inner loop.
+@derive(Copy)
+struct Groove { from: u32, to: u32, swing: f32, fine: bool, lay: f32, loose: f32, rise: f32, lift: i32, time: u32 }
+
+fn rank(e: seahawk.dsp.Ev) -> u32 { if e.ch < seahawk.dsp.PUNCH { 2u32 } else if e.ch == seahawk.dsp.PUNCH && e.vel != 0.0 { 1u32 } else { 0u32 } }
+
+/// The song as the audio thread wants it: flat, sorted, in played ticks, with every feel worked in.
+pub fn Song.events(s: Song) -> Vec<seahawk.dsp.Ev> {
+    let out = Vec.with_capacity<seahawk.dsp.Ev>(s.notes.len() + s.feels.len() * 2 + 1)
+    let starts = s.starts()
+    let last = (starts.len() - 1).to_u32()
+    // Which feel each bar has, or 9999.
+    let which = Vec.filled<u32>(last.to_u64(), 9999u32)
+    for i in 0..s.feels.len() { for b in s.feels[i].from..std.num.min(s.feels[i].to + 1u32, last) { which[b.to_u64()] = i.to_u32() } }
+    let was: f32 = 1.0
+    let swept: f32 = 0.0
+    out.push(seahawk.dsp.Ev { at: 0u32, ch: seahawk.dsp.TEMPO, vel: 1.0 })
+    for b in 0..last.to_u64() {
+        let now = if which[b] == 9999u32 { 1.0 } else { s.feels[which[b].to_u64()].pace }
+        if now != was { was = now; out.push(seahawk.dsp.Ev { at: starts[b], ch: seahawk.dsp.TEMPO, vel: now }) }
+        // The mix filter moves twice a beat, and lets go where the feel ends.
+        let goes = if which[b] == 9999u32 { 0.0 } else { s.feels[which[b].to_u64()].sweep }
+        if goes != 0.0 {
+            let g = s.feels[which[b].to_u64()].clone()
+            let first = starts[g.from.to_u64()]
+            let end = starts[std.num.min(g.to + 1u32, last).to_u64()]
+            let at = starts[b]
+            while at < starts[b + 1] {
+                let way = (at - first).to_f32() / (end - first).to_f32()
+                out.push(seahawk.dsp.Ev { at, ch: seahawk.dsp.SWEEP, vel: if goes > 0.0 { goes * (1.0 - way) } else { goes * way } })
+                at += 48u32
+            }
+        } else if swept != 0.0 { out.push(seahawk.dsp.Ev { at: starts[b], ch: seahawk.dsp.SWEEP, vel: 0.0 }) }
+        swept = goes
+    }
+    let ways: Vec<Groove> = []
+    for own in s.feels { let f = s.played(own.clone()); ways.push(Groove { from: f.from, to: f.to, swing: f.swing, fine: f.fine, lay: f.lay, loose: f.loose, rise: f.rise, lift: f.lift, time: f.time }) }
+    let plain = Groove { from: 0u32, to: 0u32, swing: s.swing, fine: s.fine, lay: s.lay, loose: s.loose, rise: 0.0, lift: 0, time: s.time }
+    let parts: Vec<u32> = []
+    for t in s.tracks { parts.push(t.part) }
+    for m in s.moves {
+        if m.bar >= last { continue }
+        let at = starts[m.bar.to_u64()] + m.at
+        let end = std.num.min(at + m.len, starts[last.to_u64()])
+        if at >= end { continue }
+        out.push(seahawk.dsp.Ev { at, ch: seahawk.dsp.PUNCH, key: m.kind, vel: m.amount })
+        out.push(seahawk.dsp.Ev { at: end, ch: seahawk.dsp.PUNCH, key: m.kind, vel: 0.0 })
+    }
+    for n in s.notes {
+        if n.bar >= last { continue }
+        let b = n.bar.to_u64()
+        // A recording keeps its own time. It is let go only well after its end.
+        if n.key >= CLIP { out.push(seahawk.dsp.Ev { at: starts[b] + n.at, len: s.clip_len(n.key) * 3u32, ch: n.ch, key: n.key, vel: n.vel }); continue }
+        let f = if which[b] == 9999u32 { plain } else { ways[which[b].to_u64()] }
+        let room = starts[b + 1] - starts[b]
+        if n.at >= room { continue }
+        let t = parts[n.ch.to_u64()]
+        let drums = t == KICK || t == SNARE || t == HAT || t == RIDE || t == PERC
+        let key = if drums { n.key } else { std.num.clamp(n.key.to_i32() + f.lift, 12, 108).to_u32() }
+        let way = if f.to > f.from { (n.bar - f.from).to_f32() / (f.to - f.from).to_f32() + n.at.to_f32() / 384.0 / (f.to - f.from + 1u32).to_f32() } else { n.at.to_f32() / 384.0 }
+        let vel = n.vel * (1.0 + f.rise * (way - 0.4) * 0.95) * (1.0 + (chance(n, 1u32) - 0.5) * f.loose * 0.5)
+        // The drums keep the time. The bass leans on them and everyone else sits further back.
+        let late = (if drums { 0.0 } else if t == BASS { 0.35 } else { 1.0 }) * f.lay * 15.0 + chance(n, 2u32) * f.loose * (if drums { 5.0 } else { 9.0 })
+        let times: u32 = if f.time == 1u32 && (drums || t == BASS) { 2u32 } else { 1u32 }
+        let half = f.time == 2u32 && drums
+        if half && (n.bar - f.from) % 2u32 == 1u32 && n.bar - f.from > 0u32 { continue }
+        for k in 0..times {
+            let a: f32 = 0.0
+            let z: f32 = 0.0
+            if times == 2u32 {
+                a = swung(n.at / 2u32, f.swing, true) + (k * room / 2u32).to_f32()
+                z = a + n.len.to_f32() * 0.5
+            } else {
+                a = swung(n.at, f.swing, f.fine)
+                z = swung(n.at + n.len, f.swing, f.fine)
+                if half { a = a * 2.0; z = z * 2.0 }
+            }
+            let at = starts[b] + (a + late + 0.5).to_u32()
+            if at >= starts[starts.len() - 1] { continue }
+            out.push(seahawk.dsp.Ev { at, len: std.num.max((z - a + 0.5).to_u32(), 3u32), ch: n.ch, key, art: n.art, vel: std.num.clamp(vel, 0.03, 1.0) })
+        }
+    }
+    // At the same moment effects are let go first, then others start, and then the notes play.
+    out.sort_by { (a: seahawk.dsp.Ev, b: seahawk.dsp.Ev) -> Ordering => (a.at * 4u32 + rank(a)).cmp(b.at * 4u32 + rank(b)) }
+    out
+}
+
+/// The channels, the effects of all of them in one list, and the effects of the whole mix at its end.
+pub fn Song.chans(s: Song) -> (Vec<seahawk.dsp.Chan>, Vec<seahawk.dsp.Stage>, u32) {
+    let fxs: Vec<seahawk.dsp.Stage> = []
+    let out = Vec.with_capacity<seahawk.dsp.Chan>(s.tracks.len())
+    for i in 0..s.tracks.len() {
+        let t = s.tracks[i].clone()
+        let fx_at = fxs.len().to_u32()
+        let (fx_n, fx_pre) = stages(t.layers, t.kind == seahawk.dsp.K_GUITAR || t.kind == seahawk.dsp.K_FOLK, mut fxs)
+        out.push(seahawk.dsp.Chan {
+            kind: t.kind, on: if s.audible(i) { 1u32 } else { 0u32 }, vol: t.vol, pan: t.pan, rev: t.rev, dly: t.dly
+            p0: t.knobs[0], p1: t.knobs[1], p2: t.knobs[2], p3: t.knobs[3]
+            p4: t.knobs[4], p5: t.knobs[5], p6: t.knobs[6], p7: t.knobs[7]
+            fx_at, fx_n, fx_pre
+        })
+    }
+    let (n, _) = stages(s.looks, false, mut fxs)
+    (move out, move fxs, n)
+}
+
+/// A number for each bar and channel that changes when its notes do, in rows of `tracks`.
+@overflow(wrap)
+pub fn Song.cells(s: Song, tracks: u64) -> Vec<u64> {
+    let out = Vec.filled<u64>(MAX_BARS.to_u64() * tracks, 0)
+    for n in s.notes {
+        if n.ch.to_u64() >= tracks { continue }
+        let i = n.bar.to_u64() * tracks + n.ch.to_u64()
+        let x = n.at.to_u64() + n.len.to_u64() * 401 + n.key.to_u64() * 700001 + n.art.to_u64() * 90000049 + (n.vel * 100.0).to_u64() * 3000000019
+        out[i] += (x + 1) * 11400714819323198485
+    }
+    out
+}
+
+/// The song as a file: plain JSON with one channel, chord or note on a line, so it reads and compares well.
+pub fn Song.file(s: Song) -> str {
+    let b = std.bytes.of_str(std.json.encode(s))
+    let out: Vec<u8> = Vec.with_capacity<u8>(b.len() + b.len() / 8)
+    let deep: u32 = 0u32
+    let quoted = false
+    let skip = false
+    for c in b {
+        if skip { skip = false; out.push(c); continue }
+        if quoted { if c == '\\' { skip = true } else if c == '"' { quoted = false }; out.push(c); continue }
+        if c == '"' { quoted = true }
+        if (c == '}' && deep == 1u32) || (c == ']' && deep == 2u32) { out.push('\n') }
+        if c == '}' || c == ']' { deep -= 1u32 }
+        out.push(c)
+        if c == '{' || c == '[' { deep += 1u32 }
+        if (c == '{' && deep == 1u32) || (c == '[' && deep == 2u32) || (c == ',' && deep <= 2u32) { out.push('\n') }
+    }
+    (try std.text.from_utf8(out)).ok() ?? std.json.encode(s)
+}

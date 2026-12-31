@@ -1,0 +1,419 @@
+/// A song starts from a hook. The AI writes a few hooks and a few leads that fit together, the person
+/// picks by ear, and the rest of the song is then built around what they picked.
+namespace seahawk
+
+/// One hook or lead: a few bars for one instrument. `bar` in its notes counts from the first bar it is for.
+@derive(std.Json, Eq)
+pub struct Idea { pub name: str, pub why: str = "", pub sound: str, pub vol: f32 = 0.75, pub notes: Vec<Note> = [] }
+
+@derive(std.Json)
+pub struct Ideas {
+    pub on: bool = false
+    /// The song holds nothing but these ideas so far.
+    pub fresh: bool = true
+    pub building: bool = false
+    /// First bar the ideas go to, and how many bars they last.
+    pub at: u32 = 0u32
+    pub bars: u32 = 4u32
+    pub said: str = ""
+    pub hooks: Vec<Idea> = []
+    pub leads: Vec<Idea> = []
+    /// Channels of ideas that are no longer on offer. They go when something new is picked.
+    pub gone: Vec<str> = []
+    /// How far the setting up of a new song is, the hook and lead before any settings, the setting picked
+    /// for each of tempo, groove, drums, color and space, and the form.
+    pub step: u32 = 1u32
+    pub base: Vec<Song> = []
+    pub picks: Vec<u32> = []
+    pub form: u32 = 0u32
+    /// The song was finished before and its steps are open again. Then `want_` name a hook and a lead that
+    /// are picked but not in the song yet, and `root` and `scale` are the key all of them are written in.
+    pub again: bool = false
+    pub want_hook: str = ""
+    pub want_lead: str = ""
+    pub root: u32 = 0u32
+    pub scale: u32 = 0u32
+}
+
+fn Ideas.list(c: Ideas, lead: bool) -> Vec<Idea> { if lead { c.leads.clone() } else { c.hooks.clone() } }
+
+fn Ideas.taken(c: Ideas, name: str) -> bool {
+    for i in c.hooks { if i.name == name { return true } }
+    for i in c.leads { if i.name == name { return true } }
+    false
+}
+
+/// Reads one list of ideas. Names stay different from each other and from the channels in the song.
+fn read_ideas(s: Song, mut c: Ideas, v: std.json.Value, key: str, lead: bool) {
+    let .Some(all) = v.get_view(key) else { return }
+    for i in 0..std.num.min(all.len(), 4) {
+        let .Some(one) = all.at_view(i) else { continue }
+        let .Some(ns) = one.get_view("notes") else { continue }
+        let notes: Vec<Note> = []
+        for j in 0..std.num.min(ns.len(), 300) {
+            let .Some(n) = ns.at_view(j) else { continue }
+            let bar = n_at(n, 0, 0.0)
+            let step = n_at(n, 1, -1.0)
+            if n.len() < 4 || bar < 1.0 || bar >= 9.0 || step < 0.0 || step >= 16.0 { continue }
+            let note = Note {
+                bar: bar.to_u32() - 1u32, at: std.num.min(std.f64.round(step * 24.0).to_u32(), BAR - 1u32), ch: 0u32
+                len: std.f64.round(std.num.clamp(n_at(n, 2, 1.0), 0.125, 64.0) * 24.0).to_u32()
+                key: std.num.clamp(n_at(n, 3, 60.0), 0.0, 127.0).to_u32(), vel: n_at(n, 4, 0.8).to_f32()
+            }
+            if tidy(note) is .Some(ok) { notes.push(ok) }
+        }
+        if notes.len() < 3 { continue }
+        let sound = text_of(one, "instrument")
+        if find_sound(sound).is_none() { sound = if lead { "Festival lead" } else { "Rave piano" } }
+        let base = brief(text_of(one, "name"), 17)
+        if base.len() == 0 { base = if lead { "Lead" } else { "Hook" } }
+        let name = base.clone()
+        let k: u32 = 2u32
+        while c.taken(name) || s.named(name).is_some() { name = "$base $k"; k += 1u32 }
+        for n in notes { if n.bar >= 4u32 { c.bars = 8u32 } }
+        let idea = Idea { name, why: short(text_of(one, "why"), 160), sound, vol: dial(one, "volume", if lead { 0.72 } else { 0.68 }), notes: on_beat(notes) }
+        if lead { c.leads.push(move idea) } else { c.hooks.push(move idea) }
+    }
+}
+
+/// As many whole words as fit.
+fn brief(text: str, most: u64) -> str {
+    let out = ""
+    for w in short(text, 80).split(" ") {
+        if out.len() > 0 && out.len() + 1 + w.len() > most { break }
+        out.push("${if out.len() > 0 { " " } else { "" }}$w")
+    }
+    short(out, most)
+}
+
+/// The channel with this name.
+pub fn Song.named(s: Song, name: str) -> Option<u64> {
+    for i in 0..s.tracks.len() { if s.tracks[i].name == name { return .Some(i) } }
+    .None
+}
+
+/// The hooks and leads in an answer, with the song they belong in. Nothing found means empty lists.
+pub fn Song.ideas(s: Song, old: Ideas, at: u32, text: str, seed: u32) -> (Ideas, Song) {
+    let bed = s.clone()
+    let fresh = s.used() == 0u32 || (old.on && old.fresh)
+    let c = Ideas { on: true, fresh, at: if fresh { 0u32 } else { at } }
+    let .Some(v) = (try std.json.Value.parse(carve(text))).ok() else { return (Ideas {}, bed) }
+    // Lists that were not replaced stay on offer.
+    let new_hooks = false
+    let new_leads = false
+    if v.get_view("hooks") is .Some(x) { new_hooks = x.len() > 0 }
+    if v.get_view("leads") is .Some(x) { new_leads = x.len() > 0 }
+    if !new_hooks && !new_leads { return (Ideas {}, bed) }
+    if old.on {
+        c.at = old.at
+        c.bars = old.bars
+        c.gone = old.gone.clone()
+        if new_hooks { for i in old.hooks { c.gone.push(i.name.clone()) } } else { c.hooks = old.hooks.clone() }
+        if new_leads { for i in old.leads { c.gone.push(i.name.clone()) } } else { c.leads = old.leads.clone() }
+    }
+    let first = list_of(v, "at", 1.0, 505.0)
+    if !fresh && first.len() > 0 { c.at = first[0] - 1u32 }
+    read_ideas(s, mut c, v, "hooks", false)
+    read_ideas(s, mut c, v, "leads", true)
+    if c.hooks.is_empty() && c.leads.is_empty() { return (Ideas {}, bed) }
+    c.said = short(text_of(v, "say"), 700)
+    if fresh {
+        if v.get_view("set") is .Some(steps) {
+            for i in 0..std.num.min(steps.len(), 12) { if steps.at_view(i) is .Some(one) { let _ = bed.run(one, Scope {}, seed) } }
+            bed.gone.clear()
+            bed.mend()
+        }
+    }
+    (move c, move bed)
+}
+
+/// Puts an idea in the song in place of the one of its kind that was there.
+pub fn Song.wear_idea(mut s: Song, c: Ideas, lead: bool, i: u64) -> u32 {
+    let all = c.list(lead)
+    if i >= all.len() { return 0u32 }
+    let idea = all[i].clone()
+    if s.named(idea.name).is_none() {
+        let .Some(ch) = s.add_track(find_sound(idea.sound) ?? sound("Festival lead"), idea.name) else { return 0u32 }
+        s.tracks[ch.to_u64()].name = idea.name.clone()
+        s.tracks[ch.to_u64()].vol = idea.level(s.bpm, c.bars)
+        for n in idea.notes { if n.bar + c.at < MAX_BARS && s.notes.len() < MAX_NOTES { s.notes.push(Note { bar: n.bar + c.at, ch, ..n }) } }
+    }
+    let k = s.tracks.len()
+    while k > 0 {
+        k -= 1
+        let name = s.tracks[k].name.clone()
+        if name == idea.name { continue }
+        let out = c.gone.contains(name)
+        for o in all { if o.name == name { out = true } }
+        if !out && c.fresh && !c.taken(name) {
+            // The empty channels of a new song make way: what is needed comes back when the song is built.
+            out = true
+            for n in s.notes { if n.ch.to_u64() == k { out = false } }
+        }
+        if out { let _ = s.drop_track(k.to_u32()) }
+    }
+    s.bars = std.num.max(s.used(), 1u32)
+    (s.named(idea.name) ?? 0).to_u32()
+}
+
+/// Opens the choice with the first hook and the first lead in place.
+pub fn App.ideas_open(mut s: App, move c: Ideas, move bed: Song) {
+    s.mark()
+    s.song = move bed
+    s.ideas = move c
+    s.picking = true
+    s.starting = false
+    s.ways = []
+    s.alone = 0u32
+    s.more = ""
+    s.pop.on = false
+    s.setup = false
+    if !s.ideas.leads.is_empty() && s.lit(true).is_none() { let _ = s.song.wear_idea(s.ideas, true, 0) }
+    let ch: u32 = 0u32
+    if !s.ideas.hooks.is_empty() && s.lit(false).is_none() { ch = s.song.wear_idea(s.ideas, false, 0) } else if s.lit(false) is .Some(i) { ch = (s.song.named(s.ideas.hooks[i].name) ?? 0).to_u32() }
+    s.changed()
+    s.idea_view(ch)
+}
+
+/// Shows the bars of the ideas, and plays them round and round.
+fn App.idea_view(mut s: App, ch: u32) {
+    s.sel_t0 = 0u32
+    s.sel_t1 = ALL
+    s.whole = false
+    s.anchor = s.ideas.at
+    s.choose(ch)
+    s.select(s.ideas.at, std.num.min(s.ideas.at + s.ideas.bars, MAX_BARS) - 1u32)
+    s.show(s.ideas.at)
+}
+
+/// Which hook or lead is in the song.
+pub fn App.lit(s: App, lead: bool) -> Option<u64> {
+    let all = if lead { s.ideas.leads } else { s.ideas.hooks }
+    let want = if lead { s.ideas.want_lead } else { s.ideas.want_hook }
+    if want.len() > 0 { for i in 0..all.len() { if all[i].name == want { return .Some(i) } } }
+    for i in 0..all.len() { if s.song.named(all[i].name).is_some() { return .Some(i) } }
+    .None
+}
+
+pub fn App.idea_act(mut s: App, a: Act) needs { Mac, std.sys.Fs } {
+    if !s.ideas.on { return }
+    match a {
+        .Idea { lead, i } => {
+            let k = i.to_u64()
+            if s.ideas.again { s.try_idea(lead, k); return }
+            let was = s.lit(lead) == .Some(k)
+            if s.alone == (if lead { 1u32 } else { 2u32 }) { s.alone = 0u32 }
+            if was && s.playing { return }
+            if !was { s.mark() }
+            let ch = s.song.wear_idea(s.ideas, lead, k)
+            s.changed()
+            s.idea_view(ch)
+            if !s.playing { s.playing = true; s.play_seq += 1u32 }
+            s.stale = true
+        }
+        .IdeaMore => {
+            let more = s.more.trim()
+            let wish = if more.len() > 0 { "About the hooks and leads you offered: $more. Write new ones that fit this." } else { "None of those is quite it. Write other hooks and other leads for the same kind of song, clearly different from the ones before." }
+            if s.ask_ai(wish, Scope { shown: if more.len() > 0 { more.clone() } else { "Show me other hooks and leads" } }) { s.more = "" }
+        }
+        .IdeaOpen => { s.picking = true; s.idea_view((s.song.named(if s.lit(false) is .Some(i) { s.ideas.hooks[i].name.clone() } else if s.lit(true) is .Some(i) { s.ideas.leads[i].name.clone() } else { "" }) ?? 0).to_u32()) }
+        .IdeaDone if s.ideas.again => s.wizard_close()
+        .IdeaDone => { s.remember(); s.ideas = Ideas {}; s.whole = true; s.stale = true; s.unsaved_ns = std.perf.now_ns(); s.note("Kept. Ask for anything you want to add.", false) }
+        .IdeaBuild if s.ideas.again => s.swap_in()
+        .IdeaBuild => s.build("Now work it into the song that is already there, wherever it belongs, and fit the other parts around it. ", "")
+        _ => {}
+    }
+}
+
+/// Asks for a song around what was picked. `more` says how, `shown` is what the conversation shows for it.
+fn App.build(mut s: App, more: str, shown: str) needs { Mac, std.sys.Fs } {
+    let names = ""
+    let where_ = ""
+    for lead in [false, true] {
+        let .Some(i) = s.lit(lead) else { continue }
+        let name = s.ideas.list(lead)[i].name.clone()
+        names.push("${if names.len() > 0 { " and " } else { "" }}\"$name\"")
+        where_.push("${if where_.len() > 0 { ", and " } else { "" }}the ${if lead { "lead" } else { "hook" }} is channel ${s.song.named(name) ?? 0}, \"$name\"")
+    }
+    if names.len() == 0 { s.note("Pick a hook or a lead first", false); return }
+    if s.ask_ai("I picked: $where_, in bars ${s.ideas.at + 1u32} to ${s.ideas.at + s.ideas.bars}. ${more}Keep the picked channels, their names and their notes just as they are wherever they play in full, since they are what the song is about. You may thin them out or change a phrase in other sections, and double them on bigger sounds. Answer with \"do\", not with hooks or takes.", Scope { shown: if shown.len() > 0 { shown.clone() } else { "Build the song around $names" } }) { s.ideas.building = true }
+}
+
+/// What the AI has to know while ideas are on the table.
+pub fn App.stage(s: App) -> str {
+    if !s.ideas.on || s.ideas.building { return "" }
+    if s.ideas.again { return "\nThe producer is looking again at the hook and the lead of this finished song. If they ask for other hooks or leads, answer with \"hooks\" and \"leads\" for the same chords and key, as for a new song, and leave the song itself alone.\n" }
+    let out = "\nThe producer is choosing from the hooks and leads you wrote."
+    for lead in [false, true] {
+        let all = s.ideas.list(lead)
+        if all.is_empty() { continue }
+        out.push(if lead { " Leads:" } else { " Hooks:" })
+        for i in 0..all.len() { out.push(" \"${all[i].name}\" on ${all[i].sound}${if s.lit(lead) == .Some(i) { " (picked, in the song now)" } else { "" }}${if i + 1 < all.len() { "," } else { "." }}") }
+    }
+    out.push(" If they want other or different ones, answer with \"hooks\" and \"leads\" again, or only the list that should change. If they want a change to what is in the song now, answer with \"do\".\n")
+    out
+}
+
+/// Whether the window that starts a new song is open.
+pub fn App.start_shown(s: App) -> bool { s.starting && !s.takes.on }
+
+pub fn App.start_board(s: App) -> (f32, f32, f32, f32) {
+    let f = s.frame()
+    let w = std.num.min(f.song_w - 24.0, 900.0)
+    let h: f32 = 482.0
+    (10.0 + (f.song_w - w) * 0.5, TOP + std.num.max((f.h - TOP - 12.0 - h) * 0.36, 0.0), w, h)
+}
+
+/// What each kind of song on offer sounds like, and the ready-made request behind it.
+const STARTS: [(u32, str); 6] = [(0u32, "Huge chords and a drop to jump to"), (1u32, "Organ bass and a rolling groove"), (2u32, "A tense build, then growling basses"), (3u32, "Eighties synths and neon"), (4u32, "174, deep bass and a dreamy pluck"), (22u32, "A sliding 808 and an eerie bell")]
+
+/// A new song: say what it should be and get hooks to pick from, or close this and build it by hand.
+pub fn Scene.start_window(mut o: Scene, s: App, f: Frame) {
+    let teal: u32 = 0x5CF2D6u32
+    let (x, y, w, h) = s.start_board()
+    let busy = s.ai_job != 0u32 && !s.stopping
+    o.veil(0.0, TOP - 6.0, f.ai_x - 5.0, f.h - TOP + 6.0)
+    o.window(x, y, w, h)
+    o.steps(s, x, y, w)
+    y += 36.0
+    let again = s.ideas.on && s.ideas.again
+    o.say(if again { "Make it another kind of song" } else { "What kind of song?" }, x + 22.0, y + 14.0, w - 200.0, 28.0, 16u8, INK, 0u8)
+    if again { o.button(s, .IdeaDone, x + w - 110.0, y + 18.0, 90.0, 28.0, "Done", false, INK) } else { o.button(s, .StartEmpty, x + w - 110.0, y + 18.0, 90.0, 28.0, "Empty", false, INK) }
+    // What the agent last said, when it asked something back.
+    let said = "Name a song, an artist or a mood. You get a few hooks and leads to hear and pick from. Then you choose how it moves and how it unfolds."
+    if !busy && !s.talk.is_empty() && !s.talk[s.talk.len() - 1].me { said = s.talk[s.talk.len() - 1].text.clone() }
+    if again { said = "${if s.song.start.is_empty() || s.song.start[0].wish.len() == 0 { "" } else { "You asked for: ${s.song.start[0].wish} " }}Your tune stays, and the agent writes the drums, bass and sounds around it anew. Undo brings this version back." }
+    let lines = wrap(said, 13.0, w - 60.0)
+    for i in 0..std.num.min(lines.len(), 2) { o.say(if i == 1 && lines.len() > 2 { "${lines[1]}..." } else { lines[i].clone() }, x + 22.0, y + 52.0 + i.to_f32() * 18.0, w - 44.0, 13.0, 0u8, 0xC9D3D6u32, 0u8) }
+    let fy = y + 100.0
+    o.field(x + 20.0, fy, w - 212.0, 40.0)
+    let label = if busy { "Writing hooks, ${since(std.perf.now_ns(), s.ai_ns) / 1000000000} s" } else if again { "Change" } else { "Write" }
+    o.button(s, if busy { .Stop } else { .StartAsk }, x + w - 182.0, fy, 162.0, 40.0, label, s.more.trim().len() > 0 && !busy, teal)
+    o.say(if busy { "The agent is writing. Click the button to stop it." } else { "Or pick a kind of song" }, x + 22.0, fy + 58.0, w - 44.0, 12.5, 3u8, if busy { teal } else { AMBER }, 0u8)
+    let cw = (w - 40.0 - 24.0) / 3.0
+    let ch: f32 = 116.0
+    for i in 0..STARTS.len {
+        let q = STARTS[i]
+        let cx = x + 20.0 + (i % 3).to_f32() * (cw + 12.0)
+        let cy = fy + 84.0 + (i / 3).to_f32() * (ch + 12.0)
+        let hot = !busy && inside(s, cx, cy, cw, ch)
+        o.put(K_FLAT, cx - 1.5, cy - 1.5, cw + 3.0, ch + 3.0, if hot { teal } else { 0x5A6C70u32 }, if hot { 0.9 } else { 0.35 }, [12.0, 0.0, 0.0, 0.0], 0u32)
+        o.put(K_FLAT, cx, cy, cw, ch, 0x11171Au32, 1.0, [11.0, 0.0, 0.0, 0.0], 0u32)
+        o.globe_pic(s, s.song, G_STYLE, cx + 8.0, cy + 8.0, 64.0, 64.0, TINTS[(i * 5 + 2) % 12], if hot { 1.0 } else { 0.35 }, i.to_u32())
+        o.say(clip_to(CHIPS[q.0.to_u64()].0, 14.0, cw - 90.0), cx + 82.0, cy + 12.0, cw - 86.0, 14.0, 3u8, if busy { DIM } else { INK }, 0u8)
+        let why = wrap(q.1, 12.0, cw - 96.0)
+        for k in 0..std.num.min(why.len(), 4) { o.say(why[k], cx + 82.0, cy + 34.0 + k.to_f32() * 16.5, cw - 86.0, 12.0, 0u8, if busy { DIM } else { 0xC0CACDu32 }, 0u8) }
+        if !busy { o.hit(.Chip { i: q.0, here: false }, cx, cy, cw, ch) }
+    }
+}
+
+/// Whether the window with hooks and leads is open.
+pub fn App.ideas_shown(s: App) -> bool { s.ideas.on && s.picking && !s.starting && !s.takes.on }
+
+/// Where that window is, and the height of its cards.
+pub fn App.idea_board(s: App) -> (f32, f32, f32, f32, f32) {
+    let f = s.frame()
+    let w = std.num.min(f.song_w - 24.0, 1240.0)
+    let rows: f32 = (if s.ideas.hooks.is_empty() { 0.0 } else { 1.0 }) + (if s.ideas.leads.is_empty() { 0.0 } else { 1.0 })
+    let room = f.h - TOP - 12.0
+    let steps: f32 = if s.ideas.fresh { 36.0 } else { 0.0 }
+    let ch = std.num.clamp((room - steps - 100.0 - 116.0) / std.num.max(rows, 1.0) - 34.0, 120.0, 190.0)
+    let h = steps + 100.0 + rows * (ch + 34.0) + 108.0
+    (10.0 + (f.song_w - w) * 0.5, TOP + std.num.max((room - h) * 0.36, 0.0), w, h, ch)
+}
+
+/// Hooks in one row and leads in another, one of each to pick. They are heard together.
+pub fn Scene.idea_window(mut o: Scene, s: App, f: Frame) {
+    let c = s.ideas
+    let teal: u32 = 0x5CF2D6u32
+    let (x, y, w, h, ch) = s.idea_board()
+    o.veil(0.0, TOP - 6.0, f.ai_x - 5.0, f.h - TOP + 6.0)
+    o.window(x, y, w, h)
+    if c.fresh { o.steps(s, x, y, w); y += 36.0; h -= 36.0 }
+    o.say(if c.hooks.is_empty() { "Pick your lead" } else if c.leads.is_empty() { "Pick your hook" } else { "Pick a hook and a lead" }, x + 22.0, y + 12.0, 420.0, 26.0, 16u8, INK, 0u8)
+    o.button(s, .IdeaDone, x + w - 104.0, y + 16.0, 84.0, 27.0, if c.again { "Done" } else { "Close" }, false, INK)
+    if c.fresh && !c.again && w > 700.0 { o.button(s, .StartEmpty, x + w - 196.0, y + 16.0, 84.0, 27.0, "Empty", false, INK) }
+    let said = wrap(if c.said.len() > 0 { c.said.clone() } else if c.again { "The marked ones are in your song. Click another to hear it, then put it wherever the old one plays. The rest stays as you made it." } else { "You hear them together as you pick." }, 13.0, w - 60.0)
+    for i in 0..std.num.min(said.len(), 2) { o.say(if i == 1 && said.len() > 2 { "${said[i]}..." } else { said[i].clone() }, x + 22.0, y + 47.0 + i.to_f32() * 18.0, w - 40.0, 13.0, 0u8, 0xC9D3D6u32, 0u8) }
+    // Both are heard, or one of them by itself.
+    if !c.hooks.is_empty() && !c.leads.is_empty() {
+        let names: [str; 3] = ["Both", "Hook", "Lead"]
+        let tints: [u32; 3] = [teal, AMBER, 0xF274B8u32]
+        let sx = x + w - 20.0 - 186.0
+        o.put(K_FLAT, sx, y + 84.0, 186.0, 26.0, 0x070B0Du32, 1.0, [13.0, 0.0, 0.0, 0.0], 0u32)
+        for i in 0..3u32 {
+            let on = s.alone == i
+            let bx = sx + 2.0 + i.to_f32() * 61.0
+            o.put(K_FLAT, bx, y + 86.0, 60.0, 22.0, tints[i.to_u64()], if on { 1.0 } else if inside(s, bx, y + 86.0, 60.0, 22.0) { 0.3 } else { 0.0 }, [11.0, 0.0, 0.0, 0.0], 0u32)
+            o.say(names[i.to_u64()], bx, y + 89.0, 60.0, 12.0, 3u8, if on { 0x11181Au32 } else { 0xC9D3D6u32 }, 1u8)
+            o.hit(.Alone { i }, bx, y + 84.0, 61.0, 26.0)
+        }
+    }
+    let ry = y + 92.0
+    for lead in [false, true] {
+        let all = if lead { c.leads } else { c.hooks }
+        if all.is_empty() { continue }
+        let tint: u32 = if lead { 0xF274B8u32 } else { AMBER }
+        o.say(if lead { "Leads, the tune on top" } else { "Hooks, the part that repeats" }, x + 22.0, ry, 300.0, 12.5, 3u8, tint, 0u8)
+        let cw = (w - 40.0 + 12.0) / std.num.max(all.len(), 4).to_f32() - 12.0
+        for i in 0..all.len() { o.idea_card(s, lead, i, x + 20.0 + i.to_f32() * (cw + 12.0), ry + 22.0, cw, ch, tint) }
+        if c.again && all.len() == 1 {
+            // Room for others, asked for right here.
+            let nx = x + 20.0 + cw + 12.0
+            let nw = w - 40.0 - cw - 12.0
+            let hot = inside(s, nx, ry + 22.0, nw, ch) && s.ai_job == 0u32
+            o.put(K_FLAT, nx, ry + 22.0, nw, ch, if hot { tint } else { 0xFFFFFFu32 }, if hot { 0.2 } else { 0.05 }, [10.0, 0.0, 0.0, 0.0], 0u32)
+            o.say(if s.ai_job != 0u32 { "Writing" } else if lead { "More leads" } else { "More hooks" }, nx, ry + 22.0 + ch * 0.5 - 21.0, nw, 16.0, 3u8, if hot { INK } else { tint }, 1u8)
+            o.say("The agent writes a few that fit your chords.", nx + 10.0, ry + 22.0 + ch * 0.5 + 5.0, nw - 20.0, 12.0, 0u8, 0xC0CACDu32, 1u8)
+            if s.ai_job == 0u32 { o.hit(.IdeaMore, nx, ry + 22.0, nw, ch) }
+        }
+        ry += ch + 34.0
+    }
+    let by = y + h - 96.0
+    let ready = s.lit(false).is_some() || s.lit(true).is_some()
+    let busy = s.ai_job != 0u32
+    let bw = std.num.min(w - 40.0, 420.0)
+    let label = if busy { "${if c.building { "Building" } else { "Writing" }}, ${since(std.perf.now_ns(), s.ai_ns) / 1000000000} s" } else if s.wants_swap() { "Use in song" } else if c.fresh { "Next" } else { "Add to song" }
+    let bx = x + (w - bw) * 0.5
+    let lit = ready && !busy
+    o.put(K_BUTTON, bx, by, bw, 38.0, teal, 1.0, [9.0, 0.0, 0.0, 0.0], (if lit { 1u32 } else { 0u32 }) | (if inside(s, bx, by, bw, 38.0) { 2u32 } else { 0u32 }))
+    o.say(label, bx, by + 10.0, bw, 14.0, 3u8, if lit { 0x10201Eu32 } else { INK }, 1u8)
+    o.hit(if c.fresh && !s.wants_swap() { .WayGo { step: 2u32 } } else { .IdeaBuild }, bx, by, bw, 38.0)
+    o.field(x + 20.0, y + h - 48.0, w - 212.0, 32.0)
+    o.button(s, .IdeaMore, x + w - 182.0, y + h - 48.0, 162.0, 32.0, if s.more.trim().len() > 0 { "Ask" } else { "More" }, s.more.trim().len() > 0 && !busy, teal)
+}
+
+fn Scene.idea_card(mut o: Scene, s: App, lead: bool, i: u64, x: f32, y: f32, w: f32, h: f32, tint: u32) {
+    let c = s.ideas
+    let me = if lead { c.leads[i].clone() } else { c.hooks[i].clone() }
+    let on = s.lit(lead) == .Some(i)
+    let hot = inside(s, x, y, w, h)
+    o.put(K_FLAT, x - 2.0, y - 2.0, w + 4.0, h + 4.0, if on { tint } else { 0x5A6C70u32 }, if on { 1.0 } else if hot { 0.8 } else { 0.35 }, [12.0, 0.0, 0.0, 0.0], 0u32)
+    o.put(K_FLAT, x, y, w, h, 0x11171Au32, 1.0, [10.0, 0.0, 0.0, 0.0], 0u32)
+    o.hit(.Idea { lead, i: i.to_u32() }, x, y, w, h)
+    // The shape of the tune.
+    let ph = h - 98.0
+    let px = x + 10.0
+    let pw = w - 20.0
+    o.put(K_FLAT, px, y + 9.0, pw, ph, 0x080C0Eu32, 1.0, [6.0, 0.0, 0.0, 0.0], 0u32)
+    let lo: u32 = 127u32
+    let hi: u32 = 0u32
+    for n in me.notes { lo = std.num.min(lo, n.key); hi = std.num.max(hi, n.key) }
+    let span = std.num.max((hi - lo).to_f32(), 7.0)
+    let total = c.bars.to_f32() * 384.0
+    for n in me.notes {
+        let nx = (n.bar * 384u32 + n.at).to_f32() / total * pw
+        if nx >= pw { continue }
+        o.put(K_FLAT, px + nx, y + 13.0 + (1.0 - (n.key - lo).to_f32() / span) * (ph - 12.0), std.num.clamp(n.len.to_f32() / total * pw - 0.8, 1.6, pw - nx), 3.0, tint, if on { 1.0 } else { 0.65 }, [1.2, 0.0, 0.0, 0.0], 0u32)
+    }
+    if on && s.playing {
+        let (hb, ht) = s.head()
+        let k = ((hb.to_f32() - c.at.to_f32()) * 384.0 + ht) / total
+        if k >= 0.0 && k < 1.0 { o.put(K_FLAT, px + k * pw, y + 10.0, 1.5, ph - 2.0, INK, 0.9, [0.0, 0.0, 0.0, 0.0], 0u32) }
+    }
+    let ty = y + h - 84.0
+    o.say(clip_to(me.name, 15.0, w - 24.0), x + 12.0, ty, w - 16.0, 15.0, 3u8, if on { tint } else { INK }, 0u8)
+    o.say(clip_to(me.sound, 11.0, w - 24.0), x + 12.0, ty + 20.0, w - 16.0, 11.0, 1u8, blend(tint, 0xB4BDC2u32, 0.65), 0u8)
+    let lines = wrap(me.why, 11.5, w - 28.0)
+    for q in 0..std.num.min(lines.len(), 2) { o.say(if q == 1 && lines.len() > 2 { "${lines[q]}..." } else { lines[q].clone() }, x + 12.0, ty + 40.0 + q.to_f32() * 16.0, w - 18.0, 11.5, 0u8, 0xC0CACDu32, 0u8) }
+}

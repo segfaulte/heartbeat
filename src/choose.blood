@@ -1,0 +1,559 @@
+/// One window for every choice: sounds, effects, takes on a highlighted place and changes to the whole song.
+/// Each option is the whole song with that option in it, so it is heard in place, and picked or left.
+namespace seahawk
+
+/// What is being chosen.
+pub const PICK_SONG: u32 = 0u32
+pub const PICK_SOUND: u32 = 1u32
+pub const PICK_FX: u32 = 2u32
+pub const PICK_GLOBE: u32 = 3u32
+/// Stands for the song as it was, in place of an option.
+pub const SAME: u64 = 9999
+
+pub struct Take {
+    pub name: str
+    pub why: str
+    pub song: Song
+    /// What it changed, and where to look: the first changed bar and channel.
+    pub cells: Vec<u32> = []
+    pub bar: u32 = 0u32
+    pub tr: u32 = 0u32
+    /// Differences in words, such as "126 BPM".
+    pub marks: Vec<str> = []
+    /// This option is only a direction. The AI writes it once it is picked.
+    pub ask: str = ""
+}
+
+pub struct Takes {
+    pub on: bool = false
+    pub kind: u32 = PICK_SONG
+    /// One option fills the window, as the real app with it inside.
+    pub full: bool = false
+    /// The option that is heard, which is also the app's song for as long as the choice is open.
+    pub at: u64 = SAME
+    pub title: str = ""
+    pub said: str = ""
+    pub list: Vec<Take> = []
+    /// The song as it was, which is what gets saved until something is picked.
+    pub base: Song = Song {}
+    /// The request behind the options, so that others can be asked for. Empty for ready-made ones.
+    pub wish: str = ""
+    pub scope: Scope = Scope {}
+    /// The control in the top bar these belong to.
+    pub globe: u32 = 0u32
+    /// Rows scrolled past.
+    pub top: f32 = 0.0
+}
+
+/// What still works while options are open: listening and looking, but no other changes.
+pub fn App.takes_ok(s: App, a: Act) -> bool {
+    if a is .TakePlay { .. } | .TakeOpen { .. } | .TakePick { .. } | .TakeBack | .TakeNone | .TakeMore | .TakeSame | .TakeShelf | .Veil | .Play | .Mode { .. } | .Overview | .Ruler | .Band | .Pad { .. } | .Cell { .. } | .Tab { .. } | .Pick { .. } | .Octave { .. } | .Ask { .. } | .Talk | .Fold | .Stop | .None | .Card { return true }
+    s.takes.kind == PICK_GLOBE && (a is .Globe { .. } | .Bpm | .Swing | .Lay | .Loose | .Look | .Master { .. })
+}
+
+/// Cells of the song that differ, as bar * 128 + channel.
+pub fn differing(a: Song, b: Song) -> Vec<u32> {
+    let was = a.cells(MAX_TRACKS)
+    let now = b.cells(MAX_TRACKS)
+    let out: Vec<u32> = []
+    for i in 0..was.len() { if was[i] != now[i] { out.push(i.to_u32()) } }
+    out
+}
+
+/// What sets one version of the song apart from another, apart from its notes.
+fn marks(a: Song, b: Song) -> Vec<str> {
+    let out: Vec<str> = []
+    if std.f32.abs(a.bpm - b.bpm) > 0.4 { out.push("${b.bpm.to_i32()} BPM") }
+    if a.root != b.root || a.scale != b.scale { out.push("${FLAT_NAMES[b.root.to_u64()]} ${SCALE_NAMES[b.scale.to_u64()]}") }
+    for t in b.tracks { let had = false; for q in a.tracks { if q.name == t.name { had = true } }; if !had { out.push("+ ${t.name}") } }
+    for t in a.tracks { let has = false; for q in b.tracks { if q.name == t.name { has = true } }; if !has { out.push("- ${t.name}") } }
+    for f in b.feels { let had = false; for g in a.feels { if g == f { had = true } }; if !had { out.push("Feel: ${f.name}") } }
+    for t in b.tracks {
+        for q in a.tracks {
+            if q.name != t.name { continue }
+            if q.preset != t.preset { out.push("${t.name}: ${t.preset}") } else if !(q.layers == t.layers) { out.push("${t.name}: effects") } else if !(q.knobs == t.knobs) { out.push("${t.name}: new sound") }
+        }
+    }
+    out
+}
+
+/// Opens the window with options the AI wrote. The first one is what plays.
+pub fn App.takes_open(mut s: App, move said: str, move list: Vec<Take>, move c: Scope, wish: str) {
+    let base = s.song.clone()
+    let kind = if c.offer == 99u32 { PICK_SONG } else { c.offer }
+    for i in 0..list.len() {
+        let cells = differing(base, list[i].song)
+        // The channel with the most new music is the one to look at.
+        let count = Vec.filled<u32>(128, 0u32)
+        let bar: u32 = MAX_BARS
+        for q in cells { bar = std.num.min(bar, q / 128u32) }
+        let filled = Vec.filled<bool>(MAX_BARS.to_u64() * 128, false)
+        for n in list[i].song.notes { filled[(n.bar * 128u32 + n.ch).to_u64()] = true }
+        for q in cells {
+            if !filled[q.to_u64()] { continue }
+            let k = (q % 128u32).to_u64()
+            count[k] += (if list[i].song.tracks[k].drums() { 1u32 } else { 3u32 }) * (if q / 128u32 == bar { 6u32 } else { 1u32 })
+        }
+        let tr: u64 = std.num.min(s.tr.to_u64(), list[i].song.tracks.len() - 1)
+        for k in 0..list[i].song.tracks.len() { if count[k] > count[tr] { tr = k } }
+        list[i].marks = marks(base, list[i].song)
+        list[i].cells = move cells
+        list[i].bar = if bar >= MAX_BARS { s.sel_from } else { bar }
+        list[i].tr = if kind == PICK_SONG { tr.to_u32() } else { c.t0 }
+        if kind == PICK_SOUND { list[i].song.tracks[c.t0.to_u64()].made = short(list[i].name, 24) }
+    }
+    s.pop.on = false
+    s.setup = false
+    s.drag.on = false
+    if kind == PICK_SOUND || kind == PICK_FX { s.tr = std.num.min(c.t0, s.last_track()) }
+    let me = s.song.tracks[s.tr.to_u64()].name.clone()
+    let title = match kind { PICK_SOUND => "Pick a sound for $me", PICK_FX => "Pick an effect for $me", _ => if list.len() == 1 { "Do you like this one?" } else { "Which one do you like?" } }
+    s.takes = Takes { on: true, kind, title, said: move said, list: move list, base: move base, wish: wish.clone(), scope: move c }
+    s.take_look(0)
+    // Changes in the song are heard from where they differ. A sound introduces itself.
+    if kind == PICK_SONG { s.play_seq += 1u32 } else { s.audition() }
+}
+
+/// Keeps what the dials changed in the option that is open.
+fn App.take_keep(mut s: App) { if s.takes.at < s.takes.list.len() { s.takes.list[s.takes.at].song = s.song.clone() } }
+
+/// Makes an option the one that is heard, from the same place in the song.
+fn App.take_look(mut s: App, i: u64) {
+    if i != SAME && i >= s.takes.list.len() { return }
+    s.take_keep()
+    s.takes.at = i
+    s.song = if i == SAME { s.takes.base.clone() } else { s.takes.list[i].song.clone() }
+    s.touched = .None
+    if s.takes.kind == PICK_SONG && i != SAME {
+        s.tr = s.takes.list[i].tr
+        s.sel_from = s.takes.list[i].bar
+        s.sel_to = std.num.min(s.sel_from + 3u32, MAX_BARS - 1u32)
+        s.sel_t0 = 0u32
+        s.sel_t1 = ALL
+        s.changed_cells = s.takes.list[i].cells.clone()
+        s.glow = 1.0
+        s.show(s.sel_from)
+    }
+    s.starts = s.song.starts()
+    s.hold()
+    s.aim()
+    s.stale = true
+}
+
+fn App.takes_close(mut s: App, move song: Song) {
+    s.takes = Takes {}
+    s.more = ""
+    s.song = move song
+    s.touched = .None
+    s.changed()
+    s.aim()
+    s.stale = true
+}
+
+/// Plays a short phrase on the chosen channel, so that a sound can be judged without the song.
+pub fn App.audition(mut s: App) {
+    if s.playing { return }
+    s.phrase.clear()
+    let now = std.perf.now_ns()
+    let home = s.step_key(s.tr)
+    let t = s.song.tracks[s.tr.to_u64()].clone()
+    let steps: Vec<(u64, u32)> = if t.drums() { [(0, 0u32), (260, 0u32), (520, 0u32)] }
+        else if t.part == COMP || t.part == ARP { [(0, 0u32), (0, if s.song.bright() { 4u32 } else { 3u32 }), (0, 7u32), (480, 0u32), (480, if s.song.bright() { 4u32 } else { 3u32 }), (480, 7u32), (480, 12u32)] }
+        else { [(0, 0u32), (240, 7u32), (480, 12u32), (720, if s.song.bright() { 16u32 } else { 15u32 })] }
+    for q in steps { s.phrase.push((now + (q.0 + 60) * 1000000, home + q.1)) }
+}
+
+/// Notes of the phrase whose time has come.
+fn App.phrase_beat(mut s: App, now: u64) needs { Mac } {
+    if s.phrase.is_empty() { return }
+    let rest: Vec<(u64, u32)> = []
+    for q in s.phrase { if now >= q.0 { s.hear(s.tr, q.1, 0.85) } else { rest.push(q) } }
+    s.phrase = move rest
+}
+
+pub fn App.take_act(mut s: App, a: Act) needs { Mac, std.sys.Fs } {
+    if !s.takes.on { return }
+    let at = s.takes.at
+    let kind = s.takes.kind
+    match a {
+        .TakePlay { i } => {
+            let k = i.to_u64()
+            if k >= s.takes.list.len() { return }
+            // A direction for the AI has nothing to hear yet.
+            if s.takes.list[k].ask.len() > 0 { s.takes.at = k; s.song = s.takes.base.clone(); s.stale = true; return }
+            let again = k == at
+            s.take_look(k)
+            if kind == PICK_SOUND || kind == PICK_FX { s.audition(); return }
+            if again && s.playing { s.playing = false } else if !s.playing { if kind == PICK_SONG { s.whole = true }; s.playing = true } else { return }
+            s.play_seq += 1u32
+        }
+        .TakeSame => {
+            s.take_look(SAME)
+            if kind == PICK_SOUND || kind == PICK_FX { s.audition() }
+        }
+        .TakeOpen { i } => { s.take_look(i.to_u64()); s.takes.full = true }
+        .TakeBack => s.takes.full = false
+        .TakePick { i } => {
+            let k = i.to_u64()
+            if k >= s.takes.list.len() { return }
+            let ask = s.takes.list[k].ask.clone()
+            if ask.len() > 0 {
+                let name = s.takes.list[k].name.clone()
+                let old = s.takes.base.clone()
+                s.takes_close(move old)
+                s.restyle(name, ask)
+                return
+            }
+            s.take_keep()
+            let name = s.takes.list[k].name.clone()
+            let song = s.takes.list[k].song.clone()
+            let cells = s.takes.list[k].cells.clone()
+            let first = s.takes.base.used() == 0u32
+            let asked = s.takes.wish.len() > 0
+            let same = kind == PICK_GLOBE && k == 0 && song == s.takes.base
+            if !same {
+                s.undo.push(s.takes.base.clone())
+                if s.undo.len() > 60 { let _ = s.undo.remove(0) ?? Song {} }
+                s.redo.clear()
+            }
+            s.takes_close(move song)
+            if kind == PICK_SONG { s.changed_cells = move cells; s.glow = 1.0 }
+            if kind == PICK_FX { let n = s.song.tracks[s.tr.to_u64()].layers.len(); if n > 0 { s.layer = n - 1 } }
+            if first { s.select(0u32, std.num.min(s.song.bars, 4u32) - 1u32) }
+            if asked { s.talk.push(Turn { me: true, text: "I pick \"$name\"" }) }
+            s.note(if same { "Left as it is" } else { "Picked \"$name\". Undo takes it back." }, false)
+        }
+        .TakeNone => {
+            let asked = s.takes.wish.len() > 0
+            let old = s.takes.base.clone()
+            s.takes_close(move old)
+            if asked { s.talk.push(Turn { me: true, text: "None of these" }) }
+            s.note("Left as it was", false)
+        }
+        .TakeMore => {
+            if s.ai_job != 0u32 { s.note("Still working on the last request", false); return }
+            let more = s.more.trim()
+            let c = s.takes.scope.clone()
+            let was = s.takes.wish.clone()
+            let names = ""
+            for t in s.takes.list { names.push("${if names.len() > 0 { ", " } else { "" }}\"${t.name}\"") }
+            if kind == PICK_FX && was.len() == 0 {
+                // These were ready-made. Words of one's own get a new one written.
+                if more.len() == 0 { s.note("Say what the effect should do", false); s.focus = 6u32; return }
+                let old = s.takes.base.clone()
+                s.takes_close(move old)
+                s.fx_wish = more
+                s.sound_act(.MakeFx)
+                return
+            }
+            if kind == PICK_GLOBE {
+                // Words of one's own in place of the ready-made choices.
+                if more.len() == 0 { s.note("Say what it should become", false); return }
+                let g = s.takes.globe
+                let old = s.takes.base.clone()
+                s.takes_close(move old)
+                if g == G_STYLE { s.restyle(more, "Turn the whole song into this: $more.") }
+                else { let _ = s.ask_ai("Change the ${GLOBES[g.to_u64()].lower()} of the whole song: $more", Scope { offer: PICK_SONG, about: "${GLOBES[g.to_u64()]} of the whole song", shown: more }) }
+                return
+            }
+            c.shown = if more.len() > 0 { more.clone() } else { "Show me others" }
+            if s.ask_ai("$was\n(You offered $names for this. ${if more.len() > 0 { "About those the producer says: $more" } else { "None of them is it." }} Offer three others, clearly different from the ones before.)", move c) { s.more = ""; s.asked = was }
+        }
+        _ => {}
+    }
+}
+
+/// Has the AI write the song again in another style. The screen waits for it.
+pub fn App.restyle(mut s: App, name: str, ask: str) needs { Mac, std.sys.Fs } {
+    if s.ask_ai(style_wish(ask), Scope { shown: "Restyle the song: $name", offer: PICK_NONE }) { s.lock = "Turning your song into $name"; s.note("Rewriting the song", false) }
+}
+
+/// The request is answered with one version, without a choice.
+pub const PICK_NONE: u32 = 98u32
+
+/// Where the options sit: the window, the size of a card, cards in a row, and rows that fit.
+@derive(Copy)
+pub struct Board { pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub cw: f32, pub ch: f32, pub cols: u64, pub rows: u64, pub fit: u64, pub cy: f32 }
+
+pub fn App.board(s: App) -> Board {
+    let f = s.frame()
+    let n = std.num.max(s.takes.list.len(), 1)
+    let big = s.takes.kind != PICK_GLOBE && n <= 4
+    let w = std.num.min(f.song_w - 24.0, if big { 1240.0 } else { 1180.0 })
+    let inner = w - 40.0
+    let cols = if big { std.num.max(n, 2) } else { std.num.max((inner / 226.0).to_u64(), 2) }
+    let rows = (n + cols - 1) / cols
+    let room = f.h - TOP - 12.0
+    let head: f32 = if s.takes.said.len() > 0 { 78.0 } else { 56.0 }
+    let foot: f32 = if s.takes.kind == PICK_GLOBE && !globe_dials(s.takes.globe).is_empty() { 146.0 } else { 62.0 }
+    let ch: f32 = if big { std.num.clamp(room - head - foot - 24.0, 260.0, 380.0) } else { 118.0 }
+    let fit = std.num.max(std.num.min(((room - head - foot) / (ch + 10.0)).to_u64(), rows), 1)
+    let h = head + fit.to_f32() * (ch + 10.0) + foot
+    Board { x: 10.0 + (f.song_w - w) * 0.5, y: TOP + std.num.max((room - h) * 0.36, 0.0), w, h, cw: (inner + 12.0) / cols.to_f32() - 12.0, ch, cols, rows, fit, cy: head }
+}
+
+/// Dims everything behind a window, and keeps clicks from reaching it.
+pub fn Scene.veil(mut o: Scene, x: f32, y: f32, w: f32, h: f32) {
+    o.put(K_FLAT, x, y, w, h, 0x05080Au32, 0.66, [0.0, 0.0, 0.0, 0.0], 0u32)
+    for i in 0..o.labels.len() {
+        let l = o.labels[i].clone()
+        if l.x + 4.0 >= x && l.x < x + w && l.y >= y - 4.0 && l.y < y + h { l.ink = blend(l.ink, 0x0A0E10u32, 0.78); o.labels[i] = move l }
+    }
+    o.hit(.Veil, x, y, w, h)
+}
+
+/// The window with the options, over the song and its editor. The conversation stays free next to it.
+pub fn Scene.choice(mut o: Scene, s: App, f: Frame) {
+    let teal: u32 = 0x5CF2D6u32
+    let b = s.board()
+    let k = s.takes.kind
+    o.veil(0.0, TOP - 6.0, f.ai_x - 5.0, f.h - TOP + 6.0)
+    o.window(b.x, b.y, b.w, b.h)
+    o.say(clip_to(s.takes.title, 25.0, b.w - 330.0), b.x + 22.0, b.y + 12.0, b.w - 320.0, 26.0, 16u8, INK, 0u8)
+    if s.takes.said.len() > 0 { o.say(clip_to(s.takes.said, 13.0, b.w - 60.0), b.x + 22.0, b.y + 46.0, b.w - 40.0, 13.0, 0u8, 0xC9D3D6u32, 0u8) }
+    let ex = b.x + b.w - 20.0
+    if k != PICK_GLOBE { o.button(s, .TakeSame, ex - 184.0, b.y + 16.0, 88.0, 27.0, "Original", s.takes.at == SAME, AMBER) }
+    o.button(s, .TakeNone, ex - 88.0, b.y + 16.0, 88.0, 27.0, "Cancel", false, INK)
+    let first = std.f32.floor(s.takes.top).to_u64() * b.cols
+    for q in 0..b.fit * b.cols {
+        let i = first + q
+        if i >= s.takes.list.len() { break }
+        let x = b.x + 20.0 + (q % b.cols).to_f32() * (b.cw + 12.0)
+        let y = b.y + b.cy + (q / b.cols).to_f32() * (b.ch + 10.0)
+        if b.ch > 200.0 { o.big_card(s, i, x, y, b.cw, b.ch) } else { o.small_card(s, i, x, y, b.cw, b.ch) }
+    }
+    o.hit(.TakeShelf, 0.0, 0.0, 0.0, 0.0)
+    o.scroller(b.x + b.w - 11.0, b.y + b.cy, b.fit.to_f32() * (b.ch + 10.0) - 10.0, b.rows, b.fit, s.takes.top)
+    // What else can be said about them.
+    let y = b.y + b.h - 48.0
+    if k == PICK_GLOBE { o.globe_foot(s, b) }
+    let act = if s.ai_job != 0u32 { "Writing, ${since(std.perf.now_ns(), s.ai_ns) / 1000000000} s" } else if k == PICK_GLOBE || (k == PICK_FX && s.takes.wish.len() == 0) { "Ask" } else if s.more.trim().len() > 0 { "Ask" } else { "More" }
+    o.field(b.x + 20.0, y, b.w - 212.0, 32.0)
+    o.button(s, .TakeMore, b.x + b.w - 182.0, y, 162.0, 32.0, act, s.more.trim().len() > 0 && s.ai_job == 0u32, teal)
+}
+
+/// Dark glass that a text field sits on.
+pub fn Scene.field(mut o: Scene, x: f32, y: f32, w: f32, h: f32) {
+    o.put(K_FLAT, x - 1.0, y - 1.0, w + 2.0, h + 2.0, 0x5CF2D6u32, 0.28, [8.0, 0.0, 0.0, 0.0], 0u32)
+    o.put(K_FLAT, x, y, w, h, 0x070B0Du32, 1.0, [7.0, 0.0, 0.0, 0.0], 0u32)
+}
+
+/// A floating window with nothing under its text.
+pub fn Scene.window(mut o: Scene, x: f32, y: f32, w: f32, h: f32) {
+    o.wipe(x, y, w, h)
+    o.under_i = o.insts.len()
+    o.under_l = o.labels.len()
+    o.put(K_CARD, x, y, w, h, 0x35C4AFu32, 1.0, [0.0, 0.0, 0.0, 0.0], 0u32)
+    o.hit(.Card, x, y, w, h)
+}
+
+/// One of a few options, with a picture of what it does.
+fn Scene.big_card(mut o: Scene, s: App, i: u64, x: f32, y: f32, w: f32, h: f32) {
+    let teal: u32 = 0x5CF2D6u32
+    let t = s.takes.list[i]
+    let on = i == s.takes.at
+    let hot = inside(s, x, y, w, h)
+    let tint = if t.tr.to_u64() < t.song.tracks.len() { TINTS[(t.song.tracks[t.tr.to_u64()].tint % 12u32).to_u64()] } else { teal }
+    o.put(K_FLAT, x - 2.0, y - 2.0, w + 4.0, h + 4.0, if on { teal } else { 0x5A6C70u32 }, if on { 1.0 } else if hot { 0.8 } else { 0.35 }, [13.0, 0.0, 0.0, 0.0], 0u32)
+    o.put(K_FLAT, x, y, w, h, 0x11171Au32, 1.0, [11.0, 0.0, 0.0, 0.0], 0u32)
+    o.hit(.TakePlay { i: i.to_u32() }, x, y, w, h)
+    let ph = h - 142.0
+    let px = x + 10.0
+    let pw = w - 20.0
+    let base = s.takes.base
+    match s.takes.kind {
+        PICK_SOUND | PICK_FX => {
+            let me = t.song.tracks[t.tr.to_u64()].clone()
+            let live = on && s.levels[s.tr.to_u64()] > 0.02
+            o.put(K_HERO, px, y + 10.0, pw, ph, tint, 1.0, [if on { s.levels[s.tr.to_u64()] } else { 0.04 }, i.to_f32() * 3.0 + 1.0, me.knobs[2], me.knobs[0]], 0u32)
+            let had: u64 = if s.takes.kind == PICK_FX { std.num.min(base.tracks[t.tr.to_u64()].layers.len(), me.layers.len()) } else { 0 }
+            let parts: Vec<Part> = []
+            for q in had..me.layers.len() { for p in me.layers[q].parts { parts.push(p.clone()) } }
+            let ey = y + 20.0
+            if s.takes.kind == PICK_SOUND {
+                o.say(clip_to(me.preset, 13.0, pw - 24.0), px + 12.0, ey, pw - 24.0, 13.0, 3u8, tint, 0u8)
+                // The dials of the instrument, to look at.
+                let each = std.num.min((pw - 16.0) / 8.0, 42.0)
+                let size = std.num.min(each - 6.0, 30.0)
+                for d in 0..8u64 { if knob_name(me.kind, d).len() > 0 { o.put(K_KNOB, px + 8.0 + d.to_f32() * each + (each - size) * 0.5, ey + 24.0, size, size, tint, 1.0, [me.knobs[d], 0.0, 0.0, 0.0], 0u32) } }
+                ey += 24.0 + size + 12.0
+            }
+            // Then its effects, in order.
+            let n = std.num.min(parts.len(), 6)
+            if n == 0 { o.say("No effects", px + 12.0, ey, pw - 24.0, 12.0, 0u8, 0xB4BDC2u32, 0u8) }
+            let per = if s.takes.kind == PICK_FX { std.num.min(n, 2) } else { std.num.min(std.num.max(n, 1), 3) }
+            let rows = if n > 0 { (n + per - 1) / per } else { 0 }
+            let room = y + 10.0 + ph - 10.0 - ey
+            let eh = if rows > 0 { std.num.min((room - (rows - 1).to_f32() * 6.0) / rows.to_f32(), if rows == 1 { 120.0 } else { 96.0 }) } else { 0.0 }
+            let ew = (pw - 20.0 - 6.0 * (std.num.max(per, 1) - 1).to_f32()) / std.num.max(per, 1).to_f32()
+            for q in 0..n {
+                if eh < 26.0 { break }
+                let bx = px + 10.0 + (q % per).to_f32() * (ew + 6.0)
+                let by = ey + (q / per).to_f32() * (eh + 6.0)
+                o.put(K_FX, bx, by, ew, eh, tint, 1.0, [parts[q].p[0], parts[q].p[1], if live { 1.0 } else { 0.35 }, 0.0], parts[q].kind)
+                o.say(clip_to(EFFECTS[parts[q].kind.to_u64()], 11.0, ew - 12.0), bx + 7.0, by + 4.0, ew - 10.0, 11.0, 1u8, INK, 0u8)
+            }
+        }
+        _ => o.map(s, t, px, y + 10.0, pw, ph)
+    }
+    let ty = y + h - 124.0
+    o.say(clip_to(t.name, 19.0, w - 70.0), x + 14.0, ty, w - 60.0, 20.0, 16u8, if on { teal } else { INK }, 0u8)
+    let lines = wrap(t.why, 12.5, w - 30.0)
+    for q in 0..std.num.min(lines.len(), 3) { o.say(if q == 2 && lines.len() > 3 { "${lines[q]}..." } else { lines[q].clone() }, x + 14.0, ty + 27.0 + q.to_f32() * 16.5, w - 22.0, 12.5, 0u8, 0xC9D3D6u32, 0u8) }
+    let by = y + h - 40.0
+    let playing = on && s.playing
+    o.put(K_BUTTON, x + 12.0, by, 40.0, 30.0, 0x86D454u32, 1.0, [7.0, if playing { 2.0 } else { 1.0 }, 0.0, 0.0], (if playing { 1u32 } else { 0u32 }) | (if inside(s, x + 12.0, by, 40.0, 30.0) { 2u32 } else { 0u32 }))
+    o.hit(.TakePlay { i: i.to_u32() }, x + 12.0, by, 40.0, 30.0)
+    let song = s.takes.kind == PICK_SONG
+    if song && w > 220.0 { o.button(s, .TakeOpen { i: i.to_u32() }, x + 58.0, by, 72.0, 30.0, "Full size", false, INK) }
+    let bw = std.num.min(w - (if song && w > 220.0 { 148.0 } else { 70.0 }), 130.0)
+    o.button(s, .TakePick { i: i.to_u32() }, x + w - 12.0 - bw, by, bw, 30.0, "Use", on, teal)
+}
+
+/// The song with an option in it, seen from above: what it changed is lit.
+fn Scene.map(mut o: Scene, s: App, t: Take, x: f32, y: f32, w: f32, h: f32) {
+    o.put(K_FLAT, x, y, w, h, 0x080C0Eu32, 1.0, [7.0, 0.0, 0.0, 0.0], 0u32)
+    // The bars around the change, or the whole song.
+    let lo: u32 = MAX_BARS
+    let hi: u32 = 0u32
+    for c in t.cells { lo = std.num.min(lo, c / 128u32); hi = std.num.max(hi, c / 128u32) }
+    if lo > hi { lo = 0u32; hi = std.num.max(t.song.used(), 1u32) - 1u32 }
+    lo = lo / 4u32 * 4u32
+    hi = std.num.max(hi, lo + 3u32)
+    let bars = (hi - lo + 1u32).to_f32()
+    let n = t.marks.len()
+    let foot: f32 = if n > 0 { 24.0 } else { 0.0 }
+    // Only channels that play here.
+    let rows: Vec<u32> = []
+    for k in 0..t.song.tracks.len().to_u32() {
+        let plays = false
+        for q in t.song.notes { if q.ch == k && q.bar >= lo && q.bar <= hi { plays = true; break } }
+        if plays { rows.push(k) }
+    }
+    let bh = h - 22.0 - foot
+    let rh = std.num.min(bh / std.num.max(rows.len(), 1).to_f32(), 26.0)
+    let bw = (w - 16.0) / bars
+    for c in t.cells {
+        for r in 0..rows.len() { if rows[r] == c % 128u32 { o.put(K_FLAT, x + 8.0 + (c / 128u32 - lo).to_f32() * bw, y + 18.0 + r.to_f32() * rh, bw - 0.6, rh - 1.0, 0x5CF2D6u32, 0.16, [2.0, 0.0, 0.0, 0.0], 0u32) } }
+    }
+    let row_of = Vec.filled<u32>(128, 999u32)
+    for r in 0..rows.len() { row_of[rows[r].to_u64()] = r.to_u32() }
+    for q in t.song.notes {
+        if q.bar < lo || q.bar > hi { continue }
+        let r = row_of[q.ch.to_u64()].to_f32()
+        let me = t.song.tracks[q.ch.to_u64()].tint
+        let up = if t.song.tracks[q.ch.to_u64()].drums() { 0.5 } else { 1.0 - unit((q.key.to_f32() - 30.0) / 62.0) }
+        let nx = ((q.bar - lo).to_f32() + q.at.to_f32() / 384.0) * bw
+        o.put(K_FLAT, x + 8.0 + nx, y + 19.0 + r * rh + up * std.num.max(rh - 4.0, 0.0), std.num.clamp(q.len.to_f32() / 384.0 * bw - 0.5, 1.0, w - 16.0 - nx), std.num.min(rh * 0.3, 2.4), TINTS[(me % 12u32).to_u64()], 0.95, [0.6, 0.0, 0.0, 0.0], 0u32)
+    }
+    o.say(if hi > lo { "Bars ${lo + 1u32} to ${hi + 1u32}" } else { "Bar ${lo + 1u32}" }, x + 9.0, y + 3.0, w - 20.0, 10.5, 1u8, DIM, 0u8)
+    let (hb, ht) = s.head()
+    if s.playing && s.takes.at < s.takes.list.len() && s.takes.list[s.takes.at].name == t.name && hb >= lo && hb <= hi { o.put(K_FLAT, x + 8.0 + ((hb - lo).to_f32() + ht / 384.0) * bw, y + 16.0, 1.5, h - 18.0 - foot, INK, 0.9, [0.0, 0.0, 0.0, 0.0], 0u32) }
+    let cx = x + 8.0
+    for q in 0..n {
+        let tw = text_w(t.marks[q], 10.5) + 14.0
+        if cx + tw > x + w - 6.0 { if q == 0 { o.say(clip_to(t.marks[q], 10.5, w - 20.0), cx, y + h - 19.0, w - 14.0, 10.5, 1u8, 0x5CF2D6u32, 0u8) }; break }
+        o.put(K_FLAT, cx, y + h - 22.0, tw, 17.0, 0x5CF2D6u32, 0.2, [8.0, 0.0, 0.0, 0.0], 0u32)
+        o.say(t.marks[q], cx, y + h - 20.0, tw, 10.5, 1u8, INK, 1u8)
+        cx += tw + 5.0
+    }
+}
+
+/// One of many ready-made options.
+fn Scene.small_card(mut o: Scene, s: App, i: u64, x: f32, y: f32, w: f32, h: f32) {
+    let teal: u32 = 0x5CF2D6u32
+    let t = s.takes.list[i]
+    let on = i == s.takes.at
+    let hot = inside(s, x, y, w, h)
+    o.put(K_FLAT, x - 1.5, y - 1.5, w + 3.0, h + 3.0, if on { teal } else { 0x5A6C70u32 }, if on { 1.0 } else if hot { 0.8 } else { 0.3 }, [11.0, 0.0, 0.0, 0.0], 0u32)
+    o.put(K_FLAT, x, y, w, h, 0x11171Au32, 1.0, [10.0, 0.0, 0.0, 0.0], 0u32)
+    o.hit(.TakePlay { i: i.to_u32() }, x, y, w, h)
+    let pic: f32 = 58.0
+    let live = if on && s.playing { 1.0 } else { 0.4 }
+    if s.takes.kind == PICK_FX {
+        let l = t.song.tracks[t.tr.to_u64()].layers
+        if !l.is_empty() { let p = l[l.len() - 1].parts[0].clone(); o.put(K_FX, x + 8.0, y + 8.0, pic, pic, TINTS[i % 12], 1.0, [p.p[0], p.p[1], live, 0.0], p.kind) }
+    } else { o.globe_pic(s, t.song, s.takes.globe, x + 8.0, y + 8.0, pic, pic, if s.takes.globe == G_STYLE { TINTS[(i * 5 + 2) % 12] } else { TINTS[(s.takes.globe * 2u32 + 1u32).to_u64() % 12] }, live, i.to_u32()) }
+    o.say(clip_to(t.name, 14.0, w - pic - 26.0), x + pic + 17.0, y + 8.0, w - pic - 20.0, 14.0, 3u8, if on { teal } else { INK }, 0u8)
+    let lines = wrap(t.why, 11.5, w - pic - 30.0)
+    for q in 0..std.num.min(lines.len(), if on { 3 } else { 4 }) { o.say(lines[q], x + pic + 17.0, y + 28.0 + q.to_f32() * 15.0, w - pic - 20.0, 11.5, 0u8, 0xC0CACDu32, 0u8) }
+    if t.ask.len() > 0 { o.say("The agent writes it", x + 8.0, y + h - 24.0, pic + 60.0, 10.5, 1u8, AMBER, 0u8) }
+    if on { o.button(s, .TakePick { i: i.to_u32() }, x + w - 92.0, y + h - 33.0, 84.0, 26.0, if t.ask.len() > 0 { "Rewrite" } else if i == 0 && s.takes.kind == PICK_GLOBE { "Keep" } else { "Use" }, true, teal) }
+}
+
+/// Over the top bar while one option fills the window.
+pub fn Scene.take_bar(mut o: Scene, s: App) {
+    let teal: u32 = 0x5CF2D6u32
+    let n = s.takes.list.len()
+    let at = std.num.min(s.takes.at, n - 1)
+    let t = s.takes.list[at]
+    o.wipe(0.0, 0.0, s.vw, TOP - 8.0)
+    o.put(K_FLAT, 0.0, 0.0, s.vw, TOP - 5.0, 0x10201Eu32, 1.0, [0.0, 0.0, 0.0, 0.0], 0u32)
+    o.hit(.Card, 0.0, 0.0, s.vw, TOP - 5.0)
+    let x0 = LIGHTS + 10.0
+    let y = (TOP - 5.0) * 0.5 - 18.0
+    o.put(K_BUTTON, x0, y, 50.0, 36.0, 0x86D454u32, 1.0, [8.0, if s.playing { 2.0 } else { 1.0 }, 0.0, 0.0], (if s.playing { 1u32 } else { 0u32 }) | (if inside(s, x0, y, 50.0, 36.0) { 2u32 } else { 0u32 }))
+    o.hit(.Play, x0, y, 50.0, 36.0)
+    for i in 0..n { o.button(s, .TakeOpen { i: i.to_u32() }, x0 + 62.0 + i.to_f32() * 74.0, y, 68.0, 36.0, "Option ${i + 1}", i == at, AMBER) }
+    let x = x0 + 62.0 + n.to_f32() * 74.0 + 12.0
+    let room = s.vw - x - 290.0
+    o.say(clip_to(t.name, 20.0, room), x, y - 5.0, room, 21.0, 16u8, INK, 0u8)
+    o.say(clip_to(t.why, 12.5, room), x, y + 22.0, room, 12.5, 0u8, 0xC9D3D6u32, 0u8)
+    o.button(s, .TakeBack, s.vw - 262.0, y, 116.0, 36.0, "Back", false, INK)
+    o.button(s, .TakePick { i: at.to_u32() }, s.vw - 138.0, y, 122.0, 36.0, "Use", true, teal)
+}
+
+/// Dials under the ready-made choices.
+fn Scene.globe_foot(mut o: Scene, s: App, b: Board) {
+    if s.takes.globe == G_STYLE { return }
+    let y = b.y + b.h - 140.0
+    let list = globe_dials(s.takes.globe)
+    if list.is_empty() { return }
+    o.put(K_FLAT, b.x + 20.0, y - 2.0, b.w - 40.0, 1.0, 0xFFFFFFu32, 0.12, [0.0, 0.0, 0.0, 0.0], 0u32)
+    o.say("Fine-tune", b.x + 22.0, y + 12.0, 90.0, 12.0, 1u8, 0xC9D3D6u32, 0u8)
+    for i in 0..list.len() {
+        let v = s.read(list[i].0)
+        let cx = b.x + 150.0 + i.to_f32() * 104.0
+        o.knob(s, list[i].0, cx, y + 10.0, 52.0, v, if list[i].0 == .Bpm { "${s.song.bpm.to_i32()} BPM" } else { list[i].1.clone() }, AMBER, false)
+    }
+}
+
+/// A small moving picture of the song's tempo, groove, drums, color or room.
+pub fn Scene.globe_pic(mut o: Scene, s: App, g: Song, which: u32, x: f32, y: f32, w: f32, h: f32, tint: u32, live: f32, seed: u32) {
+    // The first bar with a beat, as one bit for every sixteenth of kick, snare and hats.
+    let rows: [u32; 3] = [0u32, 0u32, 0u32]
+    if which == G_DRUMS {
+        let first: u32 = MAX_BARS
+        for n in g.notes { if n.bar < first && g.tracks[n.ch.to_u64()].part == KICK { first = n.bar } }
+        for n in g.notes { let q = g.tracks[n.ch.to_u64()].part; if n.bar == first && q <= HAT { rows[q.to_u64()] = rows[q.to_u64()] | (1u32 << std.num.min(n.at / STEP, 15u32)) } }
+    }
+    // Every look has colors of its own, taken from its name.
+    let look: f32 = 0.0
+    if !g.looks.is_empty() { let b: [u8] = g.looks[0].name; let sum: u32 = 7u32; for c in b { sum = (sum * 31u32 + c.to_u32()) % 991u32 }; look = 1.0 + (sum % 27u32).to_f32() }
+    let p: [f32; 4] = match which {
+        G_TEMPO => [g.bpm / 120.0, if g.time == 2u32 { 0.5 } else if g.time == 1u32 { 2.0 } else { 1.0 }, live, 0.0]
+        G_GROOVE => [g.swing, g.lay, live, g.loose]
+        G_DRUMS => [rows[0].to_f32(), rows[1].to_f32(), live, rows[2].to_f32()]
+        G_COLOR => [look, if g.looks.is_empty() { 0.0 } else { g.looks[0].mix }, live, 0.0]
+        G_SPACE => [g.duck, g.echo, live, g.room]
+        _ => [seed.to_f32(), 0.0, live, 0.0]
+    }
+    o.put(K_GLOBE, x, y, w, h, tint, 1.0, p, which)
+}
+
+/// What the field in an open window shows while it is empty.
+pub fn App.more_hint(s: App) -> str {
+    if s.step() == 3u32 { return "Anything to add? Like a piano ending, or strings in the last drop" }
+    if s.start_shown() && s.ideas.again { return "Like deep house with a jazzy bass" }
+    if s.start_shown() { return "Something like Blinding Lights, but darker" }
+    if !s.takes.on { return "Or say what you would like instead: darker, more like..." }
+    match s.takes.kind {
+        PICK_SOUND => "Or say what is missing: softer, more bite, longer..."
+        PICK_FX => "Or describe the effect you have in mind"
+        PICK_GLOBE => match s.takes.globe { G_TEMPO => "Or say it: slow down into the drop", G_GROOVE => "Or say it: like a tired jazz drummer", G_DRUMS => "Or say it: brushes and a rim click", G_COLOR => "Or say it: like an old film", G_SPACE => "Or say it: dry verses and a huge drop", _ => "Or say it: a waltz, a video game boss fight..." }
+        _ => "Or say what you would like instead"
+    }
+}
+
+/// What the empty box to the agent says.
+pub fn App.pen_hint(s: App) -> str { if s.ideas.on { "Darker, faster, more like..." } else if s.song.used() == 0u32 { "Something like..." } else { "What should change? Ask for anything, from one note to a new style." } }

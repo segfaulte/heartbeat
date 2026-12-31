@@ -1,0 +1,1593 @@
+/// The app: its state, and what every press, drag and finished background job does to it.
+namespace seahawk
+
+pub enum Msg {
+    Tick
+    Down { x: f32, y: f32, right: bool, clicks: u32, shift: bool }
+    Move { x: f32, y: f32 }
+    Up
+    Wheel { x: f32, y: f32, dx: f32, dy: f32, zoom: bool }
+    Do(Act)
+    Wish(str)
+    /// Keys and words for the box where one writes to the agent, letters still being composed, and whether it has the keyboard.
+    PenKey { key: ui.KeyIn, mods: ui.Mods }
+    PenText(str)
+    PenMark(str)
+    PenOn(bool)
+    /// What is typed as chord changes, a channel's name, and the options of the AI tool.
+    Chords(str)
+    Name(str)
+    Option(str)
+    Own(str)
+    Aside(str)
+    /// Words for a new sound, a new effect, other options in an open window, and the agent's model.
+    Sonic(str)
+    FxWish(str)
+    More(str)
+    Model(str)
+    Enter
+    Escape
+    DeleteBars
+}
+
+@derive(Copy)
+pub struct Drag {
+    pub on: bool = false
+    pub act: Act = .None
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub from: f32 = 0.0
+    pub paint: bool = false
+    pub note: u64 = 0
+    pub grab: u32 = 0u32
+    pub size: bool = false
+    pub last: u32 = 999u32
+}
+
+/// The prompt that opens at the pointer, and the place it is about.
+pub struct Pop {
+    pub on: bool = false
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub h: f32 = 134.0
+    /// Offers ready-made feels for the chosen bars.
+    pub feels: bool = false
+    pub scope: Scope = Scope {}
+    pub chips: Vec<u32> = []
+}
+
+pub struct App {
+    pub song: Song
+    pub scene: Scene = Scene {}
+    pub vw: f32 = 1440.0
+    pub vh: f32 = 900.0
+    pub mx: f32 = -1.0
+    pub my: f32 = -1.0
+    pub drag: Drag = Drag {}
+    /// First bar in view, which may lie inside a bar, and how many bars fit.
+    pub left: f32 = 0.0
+    pub zoom: f32 = 32.0
+    /// The view keeps up with the playhead until someone scrolls.
+    pub follow: bool = true
+    /// Right-click requests stay inside the place pointed at.
+    pub strict: bool = false
+    /// The control under the pointer, and since when.
+    pub hover: Act = .None
+    pub hover_ns: u64 = 0
+    pub sel_from: u32 = 0u32
+    pub sel_to: u32 = 3u32
+    pub anchor: u32 = 0u32
+    /// Tracks inside the selection, both included.
+    pub sel_t0: u32 = 0u32
+    pub sel_t1: u32 = ALL
+    pub anchor_t: u32 = 0u32
+    pub tr: u32 = 6u32
+    /// First channel in view in the song and in the rack.
+    pub top: f32 = 0.0
+    pub rack_top: f32 = 0.0
+    /// The conversation can fold away to a strip.
+    pub chat: bool = true
+    /// The window that sets up the agent, and what it knows about the agents.
+    pub setup: bool = false
+    pub paths: Vec<str> = []
+    pub found: [bool; 4] = [false; 4]
+    pub models: Vec<str> = ["", "", "", ""]
+    pub effort: u32 = 1u32
+    pub test_job: u32 = 0u32
+    pub test_ns: u64 = 0
+    pub tested: str = ""
+    pub test_ok: bool = false
+    /// Why everything waits, while the whole song is being rewritten.
+    pub lock: str = ""
+    /// The effect whose dials are open; 99 for none.
+    pub layer: u64 = 99
+    /// Words for a sound, for an effect, and for other options.
+    pub sonic: str = ""
+    pub fx_wish: str = ""
+    pub more: str = ""
+    /// The window with hooks and leads is open.
+    pub picking: bool = false
+    /// The window that starts a new song is open.
+    pub starting: bool = false
+    /// Lights behind the controls, how much of them shows now, and what they follow: kick, bass, and the rest.
+    pub party: bool = true
+    pub party_k: f32 = 0.0
+    pub beats: [f32; 3] = [0.0; 3]
+    /// The theme, and whether the list of them is open.
+    pub theme: u32 = 0u32
+    pub theming: bool = false
+    /// What each setting of a new song can be, kept while that step is open.
+    pub ways: Vec<Vec<(str, str, u32)>> = []
+    /// While a hook and a lead are chosen: both are heard (0), only the hook (1) or only the lead (2).
+    pub alone: u32 = 0u32
+    /// Notes still to come of a short phrase: when, and which key.
+    pub phrase: Vec<(u64, u32)> = []
+    /// Extra options for each tool; the last one is a command of the person's own.
+    pub options: Vec<str> = ["", "", "", ""]
+    /// The command of one's own.
+    pub own: str = ""
+    pub said_ns: u64 = 0
+    /// Chord changes being typed for the chosen bars.
+    pub chords: str = ""
+    /// The field last typed in: 0 the conversation, 1 chords, 2 a sound, 3 an effect, 4 other options.
+    pub typing: u32 = 0u32
+    /// The note last touched in the piano roll.
+    pub touched: Option<Note> = .None
+    /// Tick each bar starts at when played, kept from the last change.
+    pub starts: Vec<u32> = [0u32, 384u32]
+    pub low: u32 = 48u32
+    pub ghost: u32 = 0u32
+    pub tab: u32 = 0u32
+    /// Family shown in the sound browser; 99 follows the sound in use.
+    pub family: u32 = 0u32
+    /// Rows of sounds scrolled past.
+    pub shelf: f32 = 0.0
+    pub tool: u32 = 0u32
+    pub wish: str = ""
+    /// The box it is written in: its field, its lines, the first one in view, and whether it has the keyboard.
+    pub pen: ui.TextField = ui.TextField {}
+    pub flow: Flow = Flow {}
+    pub pen_top: u64 = 0
+    /// Letters being composed, such as an accent waiting for its vowel.
+    pub pen_mark: str = ""
+    /// What the clipboard is asked for: 1 to take the chosen words, 2 to give what it holds.
+    pub clipboard: u32 = 0u32
+    pub clip_words: str = ""
+    pub pen_on: bool = false
+    pub pen_ns: u64 = 0
+    pub aside: str = ""
+    pub pop: Pop = Pop {}
+    pub talk: Vec<Turn> = []
+    /// Text field that should take the keyboard next: 1 the conversation, 2 the small prompt, 3 the agent's options, 4 a sound, 5 an effect, 6 other options.
+    pub focus: u32 = 1u32
+    pub quiet: [f32; 5] = [1.0; 5]
+    pub changed_cells: Vec<u32> = []
+    pub glow: f32 = 0.0
+    pub added_ns: u64 = 0
+    pub playing: bool = false
+    pub whole: bool = true
+    pub tick: f64 = 0.0
+    pub play_seq: u32 = 0u32
+    pub levels: Vec<f32> = Vec.filled<f32>(128, 0.0)
+    pub level: f32 = 0.0
+    pub status: str = "Ready"
+    pub bad: bool = false
+    pub seed: u32 = 11u32
+    pub undo: Vec<Song> = []
+    /// Whole versions of the song waiting to be picked from, and hooks and leads to start one with.
+    pub takes: Takes = Takes {}
+    pub ideas: Ideas = Ideas {}
+    pub redo: Vec<Song> = []
+    pub clip: Vec<Note> = []
+    pub clip_len: u32 = 0u32
+    pub clip_t0: u32 = 0u32
+    pub clip_t1: u32 = ALL
+    pub ai_job: u32 = 0u32
+    pub ai_scope: Scope = Scope {}
+    /// The last request as it was made, so that other answers to it can be asked for.
+    pub asked: str = ""
+    pub asked_scope: Scope = Scope {}
+    pub ai_ns: u64 = 0
+    pub stopping: bool = false
+    pub dir: str = ""
+    pub music: str = ""
+    pub t0: u64 = 0
+    /// The song changed and the audio thread has not heard about it yet.
+    pub stale: bool = true
+    pub unsaved_ns: u64 = 0
+    /// Live Recording: which pads are down and since when, whether the song keeps what they do, and how much it kept.
+    pub pads: [bool; 12] = [false; 12]
+    pub pad_from: [f64; 12] = [0.0; 12]
+    pub rec: bool = false
+    pub rec_n: u32 = 0u32
+    /// The song may hold recordings that the engine does not have yet; and the outline of each one.
+    pub unheard: bool = true
+    pub waves: Vec<(u32, Vec<f32>)> = []
+    pub taps: Vec<u64> = []
+    /// A hook or lead being tried on its own, heard in place of the song.
+    pub trial: Vec<Song> = []
+    pub clip_moves: Vec<Move> = []
+    /// How strong each bar is, and what the agent could do next.
+    pub power: Vec<f32> = []
+    pub sparks: Vec<Spark> = []
+    pub spark_at: u64 = 0
+}
+
+impl std.Eq for Song {
+    fn eq(a: Song, b: Song) -> bool { std.json.encode(a) == std.json.encode(b) }
+}
+
+/// Empty bars between the parts of the song.
+pub fn App.gap_bars(s: App) -> Vec<u32> {
+    let used = s.song.used()
+    if used == 0u32 { return [] }
+    let first: u32 = 0u32
+    while first < used && s.song.bar_empty(first) { first += 1u32 }
+    s.song.gaps(first, used - 1u32)
+}
+
+pub fn App.bars_name(s: App) -> str { if s.sel_from == s.sel_to { "bar ${s.sel_from + 1u32}" } else { "bars ${s.sel_from + 1u32} to ${s.sel_to + 1u32}" } }
+
+/// The selection in words.
+pub fn App.place_name(s: App) -> str {
+    let bars = s.bars_name()
+    let end = s.last_track()
+    if s.sel_t0 == 0u32 && s.sel_t1 >= end { return "B${bars[1..bars.len()]}" }
+    let a = s.song.tracks[std.num.min(s.sel_t0, end).to_u64()].name.clone()
+    if s.sel_t0 == s.sel_t1 { return "$a, $bars" }
+    "$a to ${s.song.tracks[std.num.min(s.sel_t1, end).to_u64()].name}, $bars"
+}
+
+pub fn App.last_track(s: App) -> u32 { (s.song.tracks.len() - 1).to_u32() }
+
+pub fn App.frame(s: App) -> Frame { frame_of(s.vw, s.vh, s.song.tracks.len(), s.chat, s.sel_to - s.sel_from + 1u32, s.lanes().len()) }
+
+/// Keeps the scroll positions and the chosen channel inside the song.
+fn App.hold(mut s: App) {
+    let f = s.frame()
+    let n = s.song.tracks.len().to_f32()
+    s.top = std.num.clamp(s.top, 0.0, std.num.max(n - f.rows.to_f32(), 0.0))
+    s.rack_top = std.num.clamp(s.rack_top, 0.0, std.num.max(n - f.rack_rows.to_f32(), 0.0))
+    s.tr = std.num.min(s.tr, s.last_track())
+    s.sel_t0 = std.num.min(s.sel_t0, s.last_track())
+}
+
+/// Makes a channel the chosen one and brings it into view.
+fn App.choose(mut s: App, tr: u32) {
+    s.tr = std.num.min(tr, s.last_track())
+    let f = s.frame()
+    let t = s.tr.to_f32()
+    if t < s.top { s.top = t } else if t >= std.f32.floor(s.top) + f.rows.to_f32() { s.top = t - f.rows.to_f32() + 1.0 }
+    if t < s.rack_top { s.rack_top = t } else if t >= std.f32.floor(s.rack_top) + f.rack_rows.to_f32() { s.rack_top = t - f.rack_rows.to_f32() + 1.0 }
+    s.hold()
+}
+
+/// Bar being played and how far into it, in ticks.
+pub fn App.head(s: App) -> (u32, f32) { bar_of(s.starts, s.tick) }
+
+/// Time from `then` to `now`, or 0 when `then` is the later one.
+pub fn since(now: u64, then: u64) -> u64 { if now > then { now - then } else { 0 } }
+
+pub fn App.note(mut s: App, text: str, bad: bool) { s.status = text.clone(); s.bad = bad }
+
+/// Remembers the song as it is now, so the change about to happen can be undone.
+fn App.mark(mut s: App) {
+    s.undo.push(s.song.clone())
+    if s.undo.len() > 60 { let _ = s.undo.remove(0) ?? Song {} }
+    s.redo.clear()
+}
+
+fn App.changed(mut s: App) {
+    s.stale = true
+    if s.unsaved_ns == 0 { s.unsaved_ns = std.perf.now_ns() }
+    let used = s.song.used()
+    s.song.bars = std.num.max(used, 1u32)
+    s.starts = s.song.starts()
+    s.hold()
+}
+
+/// Loop range in bars, end not included.
+fn App.span(s: App) -> (u32, u32) {
+    if s.whole { (0u32, std.num.max(s.song.used(), 1u32)) } else { (s.sel_from, s.sel_to + 1u32) }
+}
+
+fn App.start_of(s: App, bar: u32) -> u32 {
+    let i = bar.to_u64()
+    if i < s.starts.len() { s.starts[i] } else { s.starts[s.starts.len() - 1] + (bar - (s.starts.len() - 1).to_u32()) * BAR }
+}
+
+fn App.clock(s: App) -> seahawk.dsp.Clock {
+    let (a, b) = s.span()
+    let start = s.start_of(if s.whole { s.sel_from } else { a })
+    let end = s.start_of(b)
+    seahawk.dsp.Clock {
+        playing: if s.playing { 1u32 } else { 0u32 }, loop_from: s.start_of(a), loop_to: std.num.max(end, s.start_of(a) + 48u32), looping: 1u32
+        tick: if start < end { start.to_f64() } else { 0.0 }
+        bpm: s.song.bpm, master: s.song.master, duck: s.song.duck, dfb: s.song.echo, rsize: s.song.room
+    }
+}
+
+fn App.send(mut s: App) needs { Mac } {
+    s.power = s.song.power()
+    s.sparks = s.song.sparks(s.power)
+    let (ch, fx, mix) = if s.trial.is_empty() { s.song.chans() } else { s.trial[0].chans() }
+    // Where a hook and a lead are chosen, one of them can be heard by itself.
+    if s.alone > 0u32 && s.ideas_shown() && (s.ideas.step == 1u32 || !s.ideas.fresh) {
+        if s.lit(s.alone == 1u32) is .Some(i) {
+            let name = s.ideas.list(s.alone == 1u32)[i].name.clone()
+            let c = if s.trial.is_empty() { s.song.named(name) } else { s.trial[0].named(name) }
+            if c is .Some(k) { ch[k].on = 0u32 }
+        }
+    }
+    let set = s.clock()
+    set.mix_n = mix
+    set.mix_at = fx.len().to_u32() - mix
+    let list = if s.trial.is_empty() { s.song.events() } else { s.trial[0].events() }
+    Mac.song(list, ch, fx, set, s.play_seq)
+    s.stale = false
+}
+
+fn App.hear(s: App, ch: u32, key: u32, vel: f32) needs { Mac } {
+    if s.song.tracks[ch.to_u64()].is_tape() {
+        // The first few seconds of the first recording there.
+        for n in s.song.notes { if n.ch == ch { Mac.note(seahawk.dsp.Ev { len: BAR * 2u32, ch, key: n.key, vel }); return } }
+        return
+    }
+    Mac.note(seahawk.dsp.Ev { len: if s.song.tracks[ch.to_u64()].drums() { 24u32 } else { 72u32 }, ch, key, vel })
+}
+
+/// Shows enough of the piano roll to see the selected track's notes in this bar.
+fn App.aim(mut s: App) {
+    if s.layer >= s.song.tracks[s.tr.to_u64()].layers.len() { s.layer = 99 }
+    // The hits stay open while channels are chosen; other families follow the channel.
+    if s.family != 0u32 { s.family = 99u32; s.shelf_to_sound() }
+    let lo: u32 = 999u32
+    let hi: u32 = 0u32
+    for n in s.song.notes {
+        if n.ch == s.tr && n.bar >= s.sel_from && n.bar <= s.sel_to { lo = std.num.min(lo, n.key); hi = std.num.max(hi, n.key) }
+    }
+    if lo == 999u32 {
+        let home: [u32; 12] = [48u32, 48u32, 60u32, 24u32, 48u32, 60u32, 60u32, 60u32, 24u32, 48u32, 48u32, 48u32]
+        s.low = home[s.song.tracks[s.tr.to_u64()].part.to_u64()]
+    } else if lo < s.low || hi >= s.low + ROWS {
+        let mid = (lo + hi) / 2u32
+        s.low = std.num.clamp(if mid > 12u32 { mid - 12u32 } else { 12u32 }, 12u32, 84u32)
+    }
+}
+
+/// Bars the song view can scroll over: the song and some room to go on.
+pub fn App.reach(s: App) -> f32 {
+    std.num.min(std.num.max((std.num.max(s.song.used(), s.sel_to + 1u32) + 16u32).to_f32(), s.zoom), MAX_BARS.to_f32())
+}
+
+/// Scrolls so that `bar` is the first one in view.
+fn App.look(mut s: App, bar: f32) { s.left = std.num.clamp(bar, 0.0, std.num.max(s.reach() - s.zoom, 0.0)) }
+
+/// Shows more or fewer bars, keeping the bar at `x` where it is.
+fn App.zoom_at(mut s: App, x: f32, by: f32) {
+    let f = s.frame()
+    let k = unit((x - f.cells_x) / f.cells_w)
+    let pin = s.left + k * s.zoom
+    s.zoom = std.num.clamp(s.zoom * by, 8.0, 128.0)
+    s.look(pin - k * s.zoom)
+}
+
+/// Brings a bar into view if it is not.
+fn App.show(mut s: App, bar: u32) {
+    let b = bar.to_f32()
+    if b < s.left || b + 1.0 > s.left + s.zoom { s.look(b - s.zoom * 0.25) }
+}
+
+/// Plays on through the song from a bar.
+fn App.play_from(mut s: App, bar: u32) {
+    s.whole = true
+    s.playing = true
+    s.follow = true
+    s.play_seq += 1u32
+    s.select(bar, bar)
+    s.stale = true
+}
+
+fn App.select(mut s: App, a: u32, b: u32) {
+    s.sel_from = std.num.min(a, b)
+    s.sel_to = std.num.max(a, b)
+    if !s.whole { s.stale = true }
+    s.aim()
+}
+
+/// The knob or slider value behind an action, from 0 to 1.
+fn App.read(s: App, a: Act) -> f32 {
+    match a {
+        .Vol { tr } => s.song.tracks[tr.to_u64()].vol
+        .Pan { tr } => s.song.tracks[tr.to_u64()].pan * 0.5 + 0.5
+        .Knob { i } => s.song.tracks[s.tr.to_u64()].knobs[i.to_u64()]
+        .LayerMix { i } => { let l = s.song.tracks[s.tr.to_u64()].layers; if i.to_u64() < l.len() { l[i.to_u64()].mix } else { 0.0 } }
+        .LayerDial { i } => { let l = s.song.tracks[s.tr.to_u64()].layers; let k = (i / 4u32).to_u64(); if s.layer < l.len() && k < l[s.layer].parts.len() { l[s.layer].parts[k].p[(i % 4u32).to_u64()] } else { 0.0 } }
+        .Lay => s.song.lay
+        .Loose => s.song.loose
+        .Look => if s.song.looks.is_empty() { 0.0 } else { s.song.looks[0].mix }
+        .Send { i } => {
+            let t = s.song.tracks[s.tr.to_u64()].clone()
+            if i == 0u32 { t.vol } else if i == 1u32 { t.pan * 0.5 + 0.5 } else if i == 2u32 { t.rev } else { t.dly }
+        }
+        .Master { i } => if i == 0u32 { s.song.master } else if i == 1u32 { s.song.duck } else if i == 2u32 { s.song.echo / 0.9 } else { s.song.room }
+        .Bpm => (s.song.bpm - 40.0) / 280.0
+        .Swing => s.song.swing
+        .Groove { i } => {
+            let f = s.feel_now()
+            match i { 0u32 => f.swing, 1u32 => f.lay, 2u32 => f.loose, 3u32 => (f.pace - 0.4) / 2.1, 4u32 => f.rise * 0.5 + 0.5, 5u32 => (f.lift.to_f32() + 12.0) / 24.0, _ => f.sweep * 0.5 + 0.5 }
+        }
+        _ => 0.0
+    }
+}
+
+/// The feel of the first chosen bar, or how the song plays without one.
+pub fn App.feel_now(s: App) -> Feel {
+    if s.song.feel_at(s.sel_from) is .Some(f) { return s.song.played(f.clone()) }
+    Feel { from: s.sel_from, to: s.sel_to, name: "Own feel", swing: s.song.swing, fine: s.song.fine, lay: s.song.lay, loose: s.song.loose }
+}
+
+fn App.write(mut s: App, a: Act, v: f32) {
+    let x = unit(v)
+    let me = s.tr.to_u64()
+    match a {
+        .Vol { tr } => s.song.tracks[tr.to_u64()].vol = x
+        .Pan { tr } => s.song.tracks[tr.to_u64()].pan = centre(x)
+        .Knob { i } => s.song.tracks[me].knobs[i.to_u64()] = x
+        .LayerMix { i } => if i.to_u64() < s.song.tracks[me].layers.len() { s.song.tracks[me].layers[i.to_u64()].mix = x }
+        .LayerDial { i } => { let k = (i / 4u32).to_u64(); if s.layer < s.song.tracks[me].layers.len() && k < s.song.tracks[me].layers[s.layer].parts.len() { s.song.tracks[me].layers[s.layer].parts[k].p[(i % 4u32).to_u64()] = x } }
+        .Lay => s.song.groove(s.song.swing, x, s.song.loose)
+        .Loose => s.song.groove(s.song.swing, s.song.lay, x)
+        .Look => for i in 0..s.song.looks.len() { s.song.looks[i].mix = x }
+        .Send { i } => {
+            if i == 0u32 { s.song.tracks[me].vol = x } else if i == 1u32 { s.song.tracks[me].pan = centre(x) }
+            else if i == 2u32 { s.song.tracks[me].rev = x } else { s.song.tracks[me].dly = x }
+        }
+        .Master { i } => if i == 0u32 { s.song.master = x } else if i == 1u32 { s.song.duck = x } else if i == 2u32 { s.song.echo = x * 0.9 } else { s.song.room = x }
+        .Bpm => s.song.bpm = std.f32.round(40.0 + x * 280.0)
+        .Swing => s.song.groove(x, s.song.lay, s.song.loose)
+        .Groove { i } => {
+            // Turning a dial gives the chosen bars a feel of their own if they had none.
+            let f = s.feel_now()
+            if s.song.feel_at(s.sel_from).is_none() || f.from < s.sel_from || f.to > s.sel_to { f.from = s.sel_from; f.to = s.sel_to }
+            match i { 0u32 => f.swing = x, 1u32 => f.lay = x, 2u32 => f.loose = x, 3u32 => f.pace = 0.4 + x * 2.1, 4u32 => f.rise = centre(x), 5u32 => f.lift = std.f32.round(x * 24.0 - 12.0).to_i32(), _ => f.sweep = centre(x) }
+            s.song.set_feel(f)
+        }
+        _ => {}
+    }
+    s.changed()
+}
+
+/// Pan position with a small catch in the middle.
+fn centre(x: f32) -> f32 {
+    let p = x * 2.0 - 1.0
+    if std.f32.abs(p) < 0.05 { 0.0 } else { p }
+}
+
+fn is_dial(a: Act) -> bool { a is .Vol { .. } | .Pan { .. } | .Knob { .. } | .LayerMix { .. } | .LayerDial { .. } | .Send { .. } | .Master { .. } | .Bpm | .Swing | .Lay | .Loose | .Look | .Groove { .. } }
+
+fn rest(a: Act) -> f32 {
+    match a { .Pan { .. } => 0.5, .Send { i } => if i == 1u32 { 0.5 } else if i == 0u32 { 0.8 } else { 0.0 }, .Vol { .. } => 0.8, .Master { i } => if i == 0u32 { 0.8 } else { 0.4 }, .Bpm => 0.2857, .Swing | .Lay | .Loose => 0.0, .LayerMix { .. } | .Look => 1.0, .Groove { i } => match i { 0u32 => 0.64, 3u32 => 0.2857, 4u32 | 5u32 => 0.5, _ => 0.0 }, _ => 0.5 }
+}
+
+fn App.under(s: App, x: f32, y: f32) -> Option<Hit> {
+    let i = s.scene.hits.len()
+    while i > 0 {
+        i -= 1
+        let h = s.scene.hits[i]
+        if x >= h.x && x < h.x + h.w && y >= h.y && y < h.y + h.h { return .Some(h) }
+    }
+    .None
+}
+
+fn App.bar_at(s: App, x: f32) -> u32 {
+    let f = s.frame()
+    std.num.min((s.left + unit((x - f.cells_x) / f.cells_w) * (s.zoom - 0.01)).to_u32(), MAX_BARS - 1u32)
+}
+
+/// Key, bar and tick under the pointer in the note editor.
+fn App.roll_at(s: App, x: f32, y: f32) -> (u32, u32, u32) {
+    let f = s.frame()
+    let r = std.num.clamp((y - f.in_y) / f.roll_row, 0.0, ROWS.to_f32() - 1.0).to_u32()
+    let all = (f.roll_bars * BAR).to_f32()
+    let t = std.num.clamp((x - f.roll_x) / f.roll_w * all, 0.0, all - 1.0).to_u32()
+    (s.low + ROWS - 1u32 - r, s.sel_from + t / BAR, t % BAR)
+}
+
+fn App.note_at(s: App, key: u32, bar: u32, at: u32) -> Option<u64> {
+    let t = bar * BAR + at
+    for i in 0..s.song.notes.len() {
+        let n = s.song.notes[i]
+        let a = n.bar * BAR + n.at
+        if n.bar >= s.sel_from && n.ch == s.tr && n.key == key && t >= a && t < a + std.num.max(n.len, 8u32) { return .Some(i) }
+    }
+    .None
+}
+
+/// Step under the pointer in the step editor, counted from the first chosen bar.
+fn App.step_at(s: App, x: f32) -> u32 {
+    let f = s.frame()
+    std.num.clamp((x - f.steps_x) / f.step_w, 0.0, (f.rack_bars * 16u32).to_f32() - 1.0).to_u32()
+}
+
+/// Key a step press writes: a chord's or bass line's natural note, or the drum itself.
+fn App.step_key(s: App, tr: u32) -> u32 {
+    let t = s.song.tracks[tr.to_u64()].clone()
+    if t.drums() { return if t.kind == seahawk.dsp.K_SKIN && t.part == PERC { 50u32 } else { 60u32 } }
+    let low: u32 = if t.part == BASS || t.part == RIFF { 36u32 } else if t.part == COMP { 60u32 } else { 60u32 }
+    low + s.song.chord_at(s.sel_from, 0u32).root
+}
+
+fn App.paint_step(mut s: App, tr: u32, x: f32) needs { Mac } {
+    let k = s.step_at(x)
+    if k == s.drag.last { return }
+    s.drag.last = k
+    let bar = s.sel_from + k / 16u32
+    let i = k % 16u32
+    if s.drag.paint {
+        for n in s.song.notes { if n.bar == bar && n.ch == tr && n.at / STEP == i { return } }
+        let key = s.step_key(tr)
+        if s.song.notes.len() < MAX_NOTES { s.song.notes.push(Note { bar, at: i * STEP, len: STEP, ch: tr, key }) }
+        if !s.playing { s.hear(tr, key, 0.8) }
+    } else {
+        let kept: Vec<Note> = []
+        for n in s.song.notes { if !(n.bar == bar && n.ch == tr && n.at / STEP == i) { kept.push(n) } }
+        s.song.notes = move kept
+    }
+    s.changed()
+}
+
+fn App.drag_to(mut s: App, x: f32, y: f32) needs { Mac } {
+    let a = s.drag.act
+    if a == .Pen { s.pen_drag(x, y); return }
+    if is_dial(a) {
+        // Up or right turns a dial up; 180 points cover the full range.
+        s.write(a, s.drag.from + ((s.drag.y - y) + (x - s.drag.x) * 0.5) / (if a is .Bpm { 400.0 } else { 180.0 }))
+        return
+    }
+    let f0 = s.frame()
+    match a {
+        .Energy => s.energy_at(x, y)
+        .Step { tr } => s.paint_step(tr, x)
+        .Layer { .. } => s.layer_drag(x)
+        .Ruler | .Cell { .. } => {
+            let b = s.bar_at(x)
+            if a is .Cell { .. } {
+                let f = s.frame()
+                let row = std.num.min(std.f32.floor(s.top).to_u32() + std.num.clamp((y - f.cells_y) / f.cell_h, 0.0, f.rows.to_f32() - 1.0).to_u32(), s.last_track())
+                s.sel_t0 = std.num.min(s.anchor_t, row)
+                s.sel_t1 = std.num.max(s.anchor_t, row)
+            }
+            if b != s.anchor || s.sel_t0 != s.sel_t1 { s.drag.size = true }
+            s.select(s.anchor, b)
+        }
+        .Overview => {
+            let bar = (x - f0.cells_x) / f0.cells_w * s.reach()
+            if s.drag.last == 1u32 {
+                let end = s.left + s.zoom
+                s.zoom = std.num.clamp(end - bar, 8.0, 128.0)
+                s.look(end - s.zoom)
+            } else if s.drag.last == 2u32 { s.zoom = std.num.clamp(bar - s.left, 8.0, 128.0); s.look(s.left) }
+            else { s.look(bar - s.drag.from) }
+        }
+        .Keys => {
+            let (key, _, _) = s.roll_at(x, y)
+            if key != s.ghost { s.ghost = key; s.hear(s.tr, key, 0.8) }
+        }
+        .Roll => {
+            if s.drag.note >= s.song.notes.len() { return }
+            let (key, bar, at) = s.roll_at(x, y)
+            let n = s.song.notes[s.drag.note]
+            let was = n
+            let t = bar * BAR + at
+            if s.drag.size {
+                let end = (t / 12u32 + 1u32) * 12u32
+                let from = n.bar * BAR + n.at
+                n.len = if end > from + 12u32 { std.num.min(end - from, BAR * 4u32) } else { 12u32 }
+            } else {
+                n.key = key
+                let low = s.sel_from * BAR
+                let to = std.num.min((std.num.max(t, low + s.drag.grab) - s.drag.grab + 6u32) / 12u32 * 12u32, (s.sel_from + f0.roll_bars) * BAR - 12u32)
+                n.bar = to / BAR
+                n.at = to % BAR
+            }
+            if n != was {
+                s.song.notes[s.drag.note] = n
+                s.touched = .Some(n)
+                if n.key != was.key && !s.playing { s.hear(s.tr, n.key, n.vel) }
+                s.changed()
+            }
+        }
+        _ => {}
+    }
+}
+
+fn App.press(mut s: App, x: f32, y: f32, right: bool, clicks: u32, shift: bool) needs { Mac, std.sys.Fs } {
+    let hit = s.under(x, y)
+    if right && (s.takes.on || s.setup || s.lock.len() > 0 || (s.ideas_shown() || s.start_shown()) && x < s.frame().ai_x && y > TOP) { return }
+    if right && !(s.pop.on && (hit is .Some(k) && k.act == .Card)) { s.pop.on = false; s.point(x, y); return }
+    if right && s.theming { s.theming = false; return }
+    // A press anywhere else closes the list of themes and does nothing more.
+    if s.theming && !(hit is .Some(k) && (k.act is .Theme { .. } | .Themes | .Party | .Play | .Card)) { s.theming = false; return }
+    let .Some(h) = hit else { s.pop.on = false; return }
+    let a = h.act
+    if a is .Party | .Themes | .Theme { .. } { if !right { s.act(a) }; return }
+    if s.lock.len() > 0 && !(a is .Stop | .Play) { return }
+    if s.takes.on && a == .New { s.takes_close(s.takes.base.clone()) }
+    if s.takes.on && !s.takes_ok(a) { s.note("Pick one first, or leave it as it was", false); return }
+    if s.pop.on && !(x >= s.pop.x && x < s.pop.x + POP_W && y >= s.pop.y && y < s.pop.y + s.pop.h) { s.pop.on = false }
+    if right { return }
+    s.drag = Drag { on: true, act: a, x, y, from: s.read(a) }
+    if a == .Pen { s.pen_press(x, y, clicks, shift); s.pen_ns = std.perf.now_ns(); return }
+    if is_dial(a) {
+        if !s.takes.on { s.mark() }
+        if clicks >= 2u32 { s.write(a, rest(a)); s.drag.on = false }
+        return
+    }
+    let on_ch: Option<u32> = if a is .Step { tr } { .Some(tr) } else if a == .Roll || a == .Keys { .Some(s.tr) } else { .None }
+    if on_ch is .Some(c) { if s.song.tracks[c.to_u64()].is_tape() { s.drag.on = false; s.note("This channel plays a recording. Its sound is under Sound.", false); return } }
+    match a {
+        .Pad { i } => s.pad_down(i)
+        .Energy => {
+            if s.song.used() == 0u32 { s.drag.on = false; s.note("Make a few bars first", false); return }
+            s.mark()
+            s.drag.last = 9999u32
+            s.energy_at(x, y)
+        }
+        .Ruler | .Cell { .. } => {
+            let b = s.bar_at(x)
+            if !shift { s.anchor = b }
+            if a is .Cell { tr } {
+                s.tr = tr
+                if !shift { s.anchor_t = tr }
+                s.sel_t0 = std.num.min(s.anchor_t, tr)
+                s.sel_t1 = std.num.max(s.anchor_t, tr)
+            } else { s.sel_t0 = 0u32; s.sel_t1 = ALL }
+            s.select(s.anchor, b)
+            if clicks == 2u32 { s.drag.on = false; s.play_from(b) }
+        }
+        .Overview => {
+            let f = s.frame()
+            let px = f.cells_w / s.reach()
+            let lo = f.cells_x + s.left * px
+            let hi = lo + s.zoom * px
+            let bar = (x - f.cells_x) / px
+            s.follow = false
+            s.drag.last = 0u32
+            // The ends of the highlighted part zoom, the middle scrolls, and anywhere else jumps there.
+            if std.f32.abs(x - lo) < 5.0 { s.drag.last = 1u32 } else if std.f32.abs(x - hi) < 5.0 { s.drag.last = 2u32 }
+            else if x > lo && x < hi { s.drag.from = bar - s.left }
+            else { s.drag.from = s.zoom * 0.5; s.look(bar - s.drag.from) }
+        }
+        .Step { tr } => {
+            s.mark()
+            s.tr = tr
+            let i = s.step_at(x)
+            s.drag.paint = true
+            for n in s.song.notes { if n.bar == s.sel_from + i / 16u32 && n.ch == tr && n.at / STEP == i % 16u32 { s.drag.paint = false } }
+            s.paint_step(tr, x)
+            s.aim()
+        }
+        .Keys => {
+            let (key, _, _) = s.roll_at(x, y)
+            s.ghost = key
+            s.hear(s.tr, key, 0.85)
+        }
+        .Roll => {
+            let (key, bar, at) = s.roll_at(x, y)
+            s.mark()
+            match s.note_at(key, bar, at) {
+                .Some(i) => {
+                    // The second click of a double click removes a note, unless the first one just made it.
+                    if clicks >= 2u32 && since(std.perf.now_ns(), s.added_ns) > 600000000 { let _ = (try s.song.notes.swap_remove(i)).ok(); s.drag.on = false; s.changed(); return }
+                    let n = s.song.notes[i]
+                    s.drag.note = i
+                    s.drag.grab = bar * BAR + at - n.bar * BAR - n.at
+                    s.drag.size = s.drag.grab + std.num.min(10u32 * s.frame().roll_bars, n.len / 3u32) >= n.len
+                    s.touched = .Some(n)
+                    if !s.playing { s.hear(s.tr, key, n.vel) }
+                }
+                .None => {
+                    s.added_ns = std.perf.now_ns()
+                    if s.song.notes.len() >= MAX_NOTES { s.note("The song is full", true); return }
+                    let n = Note { bar, at: at / STEP * STEP, len: STEP, ch: s.tr, key }
+                    s.song.notes.push(n)
+                    s.touched = .Some(n)
+                    s.drag.note = s.song.notes.len() - 1
+                    s.drag.size = true
+                    if !s.playing { s.hear(s.tr, key, 0.8) }
+                    s.changed()
+                }
+            }
+        }
+        // A card in the stack can be dragged; only a plain click opens it.
+        .Layer { .. } => {}
+        _ => s.act(a)
+    }
+}
+
+fn App.build_with(mut s: App, what: str) {
+    s.seed = s.seed.wrapping_mul(31u32).wrapping_add(17u32)
+    s.changed()
+    s.aim()
+    s.note("$what in ${s.bars_name()}. Press again for another take.", false)
+}
+
+fn App.restore(mut s: App, move song: Song) {
+    s.song = move song
+    s.touched = .None
+    // What was only being tried, or recorded into the song as it was, is over.
+    s.trial = []
+    s.rec = false
+    s.unheard = true
+    s.step_moved()
+    s.changed()
+    s.aim()
+}
+
+pub fn App.act(mut s: App, a: Act) needs { Mac, std.sys.Fs } {
+    let looks = a is .Party | .Themes | .Theme { .. }
+    if s.lock.len() > 0 && !(a is .Stop | .Play) && !looks { return }
+    if s.takes.on && a == .New { s.takes_close(s.takes.base.clone()) }
+    if s.takes.on && !looks && !s.takes_ok(a) { s.note("Pick one first, or leave it as it was", false); return }
+    if a is .TakePlay { .. } | .TakeOpen { .. } | .TakePick { .. } | .TakeBack | .TakeNone | .TakeMore | .TakeSame { s.take_act(a); return }
+    if a is .Idea { .. } | .IdeaMore | .IdeaDone | .IdeaBuild | .IdeaOpen { s.idea_act(a); return }
+    if a is .WayGo { .. } | .WaySet { .. } | .FormPick { .. } | .WayBuild { s.step_act(a); return }
+    if a is .MakeSound | .MakeFx | .Better | .LayerBetter | .Audition | .Layer { .. } | .LayerDone | .LayerOn { .. } | .LayerDrop { .. } | .Stock { .. } | .Stocks { s.sound_act(a); return }
+    let from = s.sel_from
+    let to = s.sel_to
+    match a {
+        .Play => {
+            s.playing = !s.playing
+            s.follow = true
+            if s.playing { s.show(s.sel_from) }
+            s.play_seq += 1u32
+            s.stale = true
+        }
+        .Mode { whole } => { s.whole = whole; s.stale = true }
+        .Tight { on } => s.strict = on
+        .Pad { i } => { s.pad_down(i); s.pad_up(i) }
+        .Arm => s.arm()
+        .Tap => s.tap()
+        .Nudge { by } => { if !s.takes.on { s.mark() }; s.song.bpm = std.num.clamp(s.song.bpm + by.to_f32(), 40.0, 320.0); s.changed(); s.note("${s.song.bpm.to_i32()} BPM", false) }
+        .Played { i } => {
+            if i.to_u64() >= s.song.moves.len() { return }
+            s.mark()
+            let gone = s.song.moves.remove(i.to_u64()) ?? Move { bar: 0u32, at: 0u32 }
+            s.changed()
+            s.note("Took out ${move_look(gone).0} at bar ${gone.bar + 1u32}. Undo brings it back.", false)
+        }
+        .LaneDrop { i } => {
+            s.mark()
+            let kept: Vec<Move> = []
+            for m in s.song.moves { if lane_of(m) != i.to_u64() { kept.push(m) } }
+            s.song.moves = move kept
+            s.changed()
+            s.hold()
+            s.note("Took out the ${PADS[i.to_u64()].0} track. Undo brings it back.", false)
+        }
+        .Wizard => s.wizard()
+        .Follow => s.follow_line()
+        .Unline => { if s.song.energy.is_empty() { return }; s.mark(); s.song.energy.clear(); s.changed(); s.note("The line is gone. The song stays as it is.", false) }
+        .Spark { i } => s.spark(i)
+        .Sparks => s.spark_at = (s.spark_at + 3) % std.num.max(s.sparks.len(), 1)
+        .Party => { s.party = !s.party; s.keep_settings() }
+        .Themes => { s.theming = !s.theming; s.pop.on = false }
+        .Theme { i } => { s.theme = i; s.keep_settings() }
+        .Globe { i } => s.globe_open(i)
+        .Alone { i } => {
+            // In a finished song the two are heard on their own, not under everything else.
+            if s.ideas.again && s.trial.is_empty() { if s.lit(false) is .Some(k) { s.try_idea(false, k) } }
+            s.alone = i; s.stale = true; if !s.playing { s.playing = true; s.play_seq += 1u32 } }
+        .StartAsk => {
+            let wish = s.more.trim()
+            if wish.len() == 0 { s.note("Say what kind of song you want", false); s.focus = 6u32; return }
+            if s.ideas.on && s.ideas.again { s.other_kind(wish); return }
+            if s.ask_ai(wish.clone(), Scope {}) { s.more = "" }
+        }
+        .StartEmpty => {
+            // Out of the window, with nothing in the song.
+            if s.ai_job != 0u32 { s.act(.Stop) }
+            if s.ideas.on { s.mark(); s.ideas = Ideas {}; s.song = Song.fresh(); s.tr = 6u32; s.playing = false; s.play_seq += 1u32; s.changed() }
+            s.starting = false
+            s.whole = true
+            s.note("An empty song, all yours. Ask in the chat whenever you want a hand.", false)
+        }
+        .Veil => if s.setup { s.act(.Setup) } else if s.ideas.again { s.wizard_close() } else if s.start_shown() { s.act(if s.ideas.on { .WayGo { step: 1u32 } } else { .StartEmpty }) } else if s.ideas_shown() { s.picking = false }
+        .Setup => {
+            s.setup = !s.setup
+            s.pop.on = false
+            s.tested = ""
+            if s.setup { s.find_tools() } else { s.keep_settings() }
+        }
+        .Effort { i } => { s.effort = i; s.tested = ""; s.keep_settings() }
+        .TestTool => s.test_tool()
+        .Undo => match (try s.undo.pop()).ok() {
+            .Some(old) => { s.starting = false; s.redo.push(s.song.clone()); s.restore(move old); s.note("Undone", false) }
+            .None => s.note("Nothing to undo", false)
+        }
+        .Redo => match (try s.redo.pop()).ok() {
+            .Some(next) => { s.undo.push(s.song.clone()); s.restore(move next); s.note("Redone", false) }
+            .None => s.note("Nothing to redo", false)
+        }
+        .New => {
+            s.trial = []
+            // A request for the last song must not land in this one.
+            if s.ai_job != 0u32 { s.stopping = true; Mac.job_stop(s.ai_job) }
+            s.setup = false
+            s.pop.on = false
+            s.starting = true
+            s.more = ""
+            s.mark()
+            s.song = Song.fresh()
+            s.tr = 6u32
+            s.ideas = Ideas {}
+            s.talk.clear()
+            s.focus = 6u32
+            s.stop_live()
+            s.playing = false
+            s.play_seq += 1u32
+            s.sel_t0 = 0u32; s.sel_t1 = ALL
+            s.select(0u32, 3u32)
+            s.changed()
+            s.whole = true
+            s.note("New song. Undo brings the last one back.", false)
+        }
+        .Copy => {
+            s.clip.clear()
+            for n in s.song.notes { if n.bar >= from && n.bar <= to && n.ch >= s.sel_t0 && n.ch <= s.sel_t1 { s.clip.push(Note { bar: n.bar - from, ..n }) } }
+            s.clip_moves.clear()
+            if s.all_picked() { for m in s.song.moves { if m.bar >= from && m.bar <= to { s.clip_moves.push(Move { bar: m.bar - from, ..m }) } } }
+            s.clip_len = to - from + 1u32
+            s.clip_t0 = s.sel_t0; s.clip_t1 = s.sel_t1
+            s.note("Copied ${s.clip_len} bars", false)
+        }
+        .Paste => s.paste(from)
+        .Double => {
+            s.act(.Copy)
+            s.paste(to + 1u32)
+            if to + 1u32 < MAX_BARS { s.select(to + 1u32, std.num.min(to + s.clip_len, MAX_BARS - 1u32)); s.show(to + 1u32) }
+        }
+        .Clear => { s.mark(); for t in s.sel_t0..std.num.min(s.sel_t1, s.last_track()) + 1u32 { s.song.clear_bars(from, to, .Some(t)) }; if s.all_picked() { s.song.clear_moves(from, to) }; s.changed(); s.note("Cleared ${s.place_name()}", false) }
+        .Pick { tr } => { s.choose(tr); s.aim(); if !s.playing { s.hear(tr, s.step_key(tr), 0.8) } }
+        .Add => {
+            // The sound browser says what the new channel is; it starts as a copy of the sound in use.
+            s.mark()
+            let p = find_sound(s.song.tracks[s.tr.to_u64()].preset) ?? sound("Festival lead")
+            let .Some(i) = s.song.add_track(p, "") else { s.note("A song holds $MAX_TRACKS channels", true); return }
+            s.changed()
+            s.choose(i)
+            s.tab = TAB_SOUND
+            s.aim()
+            s.note("Added a channel. Pick its instrument on the right.", false)
+        }
+        .Twin => {
+            s.mark()
+            if !s.song.copy_track(s.tr, true, false) { s.note("A song holds $MAX_TRACKS channels", true); return }
+            s.changed()
+            s.choose(s.tr + 1u32)
+            s.aim()
+            s.note("Copied the channel with its notes and effects. Change the copy as you like.", false)
+        }
+        .Remove => {
+            if s.song.tracks.len() < 2 { s.note("A song needs at least one channel", false); return }
+            s.mark()
+            let name = s.song.tracks[s.tr.to_u64()].name.clone()
+            let _ = s.song.drop_track(s.tr)
+            s.changed()
+            s.choose(s.tr)
+            s.aim()
+            s.note("Removed $name. Undo brings it back.", false)
+        }
+        .Feel { i } => {
+            s.mark()
+            s.song.set_feel(feel_of(i.to_u64(), from, to))
+            s.pop.on = false
+            s.changed()
+            s.note("${FEELS[i.to_u64()]} in ${s.bars_name()}. The notes stay as written.", false)
+        }
+        .Plain => { s.mark(); s.song.clear_feel(from, to); s.pop.on = false; s.changed(); s.note("Back to how it was written in ${s.bars_name()}", false) }
+        .Beats { i } => {
+            s.mark()
+            let f = s.feel_now()
+            if s.song.feel_at(from).is_none() || f.from < from || f.to > to { f.from = from; f.to = to }
+            f.beats = i
+            s.song.set_feel(f)
+            s.changed()
+        }
+        .Art => {
+            let .Some(n) = s.touched else { s.note("Click a note first", false); return }
+            for i in 0..s.song.notes.len() {
+                if s.song.notes[i] == n {
+                    s.mark()
+                    let m = Note { art: (n.art + 1u32) % ARTS.len.to_u32(), ..n }
+                    s.song.notes[i] = m
+                    s.touched = .Some(m)
+                    s.changed()
+                    if !s.playing { Mac.note(seahawk.dsp.Ev { len: std.num.min(m.len, 192u32), ch: m.ch, key: m.key, art: m.art, vel: m.vel }) }
+                    return
+                }
+            }
+            s.touched = .None
+        }
+        .Fold => { s.chat = !s.chat; s.keep_settings(); if s.chat { s.focus = 1u32 }; s.hold() }
+        .Mute { tr } => { let i = tr.to_u64(); s.song.tracks[i].mute = !s.song.tracks[i].mute; s.changed() }
+        .Solo { tr } => { let i = tr.to_u64(); s.song.tracks[i].solo = !s.song.tracks[i].solo; s.changed() }
+        .Octave { up } => s.low = if up { std.num.min(s.low + 12u32, 84u32) } else if s.low >= 24u32 { s.low - 12u32 } else { 12u32 }
+        .Preset { next } => {
+            s.mark()
+            let i = s.tr.to_u64()
+            let list = s.kin()
+            let at: u64 = 0
+            for k in 0..list.len() { if list[k].name == s.song.tracks[i].preset { at = k } }
+            let n = list.len()
+            s.wear(list[if next { (at + 1) % n } else { (at + n - 1) % n }].clone())
+            s.changed()
+            s.send()
+            if !s.playing { s.hear(s.tr, s.step_key(s.tr), 0.85) }
+        }
+        .Tab { i } => {
+            s.tab = i
+            if s.family != 0u32 { s.family = 99u32; s.shelf_to_sound() }
+        }
+        .Family { i } => { s.family = i; s.shelf = 0.0 }
+        .Sound { i } => {
+            let list = sounds()
+            if i.to_u64() >= list.len() { return }
+            s.mark()
+            s.wear(list[i.to_u64()].clone())
+            s.changed()
+            s.send()
+            if !s.playing { s.hear(s.tr, s.step_key(s.tr), 0.85) }
+        }
+        .Beat { i } => { s.mark(); s.song.make_beat(from, to, i.to_u64(), s.seed); s.build_with("${BEATS[i.to_u64()]} drums") }
+        .Chord { i } => { s.mark(); s.song.make_changes(from, to, i.to_u64(), s.seed); s.chords = ""; s.sound_out(from, to); s.build_with("${PROGS[i.to_u64()]} chords"); s.note("${PROGS[i.to_u64()]} chords in ${s.bars_name()}. Bass, arp and lead follow them.", false) }
+        .Comp { i } => { s.mark(); let ch = s.for_part(COMP); s.song.make_comp(ch, from, to, i.to_u64(), s.seed); s.choose(ch); s.build_with("${COMPS[i.to_u64()]} chords") }
+        .Bass { i } => { s.mark(); let ch = s.for_part(BASS); s.song.make_bass(ch, from, to, i.to_u64(), s.seed); s.choose(ch); s.build_with("${BASSES[i.to_u64()]} bass") }
+        .Line { i } => { s.mark(); let ch = s.for_part(LEAD); s.song.make_line(ch, from, to, i.to_u64(), s.seed); s.choose(ch); s.build_with("${LINES[i.to_u64()]} line") }
+        .Arp { i } => { s.mark(); let ch = s.for_part(ARP); s.song.make_arp(ch, from, to, i.to_u64(), s.seed); s.choose(ch); s.build_with("${ARPS[i.to_u64()]} arp") }
+        .Riff { i } => { s.mark(); let ch = s.for_part(RIFF); s.song.make_riff(ch, from, to, i.to_u64(), s.seed); s.choose(ch); s.build_with("${RIFFS[i.to_u64()]} riff") }
+        .Moment { i } => { s.mark(); s.song.make_moment(from, to, i.to_u64()); s.changed(); s.aim(); s.note("${MOMENTS[i.to_u64()]} in ${s.bars_name()}", false) }
+        .Human => { s.mark(); s.song.humanize(from, to, s.seed); s.build_with("Loosened the playing") }
+        .Shift { by } => { s.mark(); s.song.shift(from, to, s.tr, by); s.changed(); s.aim() }
+        .Tool { i } => { s.tool = i; s.tested = ""; s.keep_settings(); if i == 3u32 { s.focus = 3u32 } }
+        .Chip { i, here } => {
+            let wish = CHIPS[i.to_u64()].1.clone()
+            if !here && s.start_shown() && s.ideas.on && s.ideas.again { s.other_kind(wish); return }
+            let c = if here { s.pop.scope.clone() } else { Scope {} }
+            let _ = s.ask_ai(move wish, move c)
+        }
+        .Ask { here } => {
+            let wish = if here { s.aside.clone() } else { s.wish.clone() }
+            if s.takes.on && !here && wish.trim().len() > 0 { s.more = wish; s.wish = ""; s.take_act(.TakeMore); return }
+            if wish.trim().len() == 0 { s.focus = if here { 2u32 } else { 1u32 }; return }
+            let c = if here { s.pop.scope.clone() } else { Scope {} }
+            if s.ask_ai(move wish, move c) { if here { s.aside = "" } else { s.wish = "" } }
+        }
+        .Talk => if s.chat { s.focus = 1u32 } else { s.act(.Fold) }
+        .Demo => { s.starting = false; s.mark(); s.ideas = Ideas {}; s.song = demo(); s.tr = 0u32; s.changed(); s.select(0u32, 7u32); s.note("Press Space to play. Bars 13 to 16 are empty on purpose.", false) }
+        .Stop => if s.ai_job != 0u32 { s.stopping = true; Mac.job_stop(s.ai_job); s.note("Stopping", false) }
+        .Save => s.save()
+        .Open => s.open()
+        .Export => s.export()
+        _ => {}
+    }
+}
+
+/// Sounds of the family the chosen channel's instrument belongs to.
+fn App.kin(s: App) -> Vec<Preset> {
+    let fam = s.family_now()
+    let out: Vec<Preset> = []
+    for p in sounds() { if p.group == fam { out.push(p.clone()) } }
+    out
+}
+
+/// The family shown in the browser: the one chosen there, or the one of the sound in use.
+pub fn App.family_now(s: App) -> u32 {
+    if s.family < GROUPS.len.to_u32() { return s.family }
+    let t = s.song.tracks[s.tr.to_u64()].clone()
+    if find_sound(t.preset) is .Some(p) { return p.group }
+    match t.part { BASS => 3u32, LEAD | ARP => 1u32, COMP => 2u32, RIFF => 6u32, RISE => 5u32, _ => 4u32 }
+}
+
+/// Puts an instrument on the chosen channel. A channel still called after its instrument is renamed with it.
+fn App.wear(mut s: App, p: Preset) {
+    if s.song.tracks[s.tr.to_u64()].is_tape() { s.note("This channel plays a recording. Add another one for an instrument.", false); return }
+    let me = s.tr.to_u64()
+    let t = s.song.tracks[me].clone()
+    if t.name.starts_with(t.preset) || t.name.len() == 0 { t.name = ""; s.song.tracks[me].name = ""; t.name = s.song.free_name(p.name) }
+    t.wear(p)
+    t.part = p.part
+    s.song.tracks[me] = move t
+}
+
+/// New chords are heard at once: if nothing plays the old ones there, the chord channel holds them.
+fn App.sound_out(mut s: App, from: u32, to: u32) {
+    for n in s.song.notes { if n.bar >= from && n.bar <= to && s.song.tracks[n.ch.to_u64()].part == COMP { let k = n.ch; s.song.make_comp(k, from, to, 0, s.seed); return } }
+    if s.song.need(COMP) is .Some(ch) { s.song.make_comp(ch, from, to, 0, s.seed) }
+}
+
+/// Scrolls the browser to the sound in use.
+fn App.shelf_to_sound(mut s: App) {
+    s.shelf = 0.0
+    let list = sounds()
+    let mine = family(s.family_now())
+    for i in 0..mine.len() { if list[mine[i].to_u64()].name == s.song.tracks[s.tr.to_u64()].preset { s.shelf = std.num.max((i / s.frame().shelf_cols).to_f32() - 2.0, 0.0) } }
+}
+
+/// The channel a quick part goes to: the chosen one if it has that job, else the first that does, else a new one.
+fn App.for_part(mut s: App, part: u32) -> u32 {
+    let t = s.song.tracks[s.tr.to_u64()].clone()
+    if t.part == part || (part == LEAD && t.part == ARP) { return s.tr }
+    s.song.need(part) ?? s.tr
+}
+
+fn App.all_picked(s: App) -> bool { s.sel_t0 == 0u32 && s.sel_t1 >= s.last_track() }
+
+fn App.paste(mut s: App, at: u32) {
+    if s.clip_len == 0u32 || at >= MAX_BARS { s.note("Copy some bars first", false); return }
+    s.mark()
+    for t in s.clip_t0..std.num.min(s.clip_t1, s.last_track()) + 1u32 { s.song.clear_bars(at, at + s.clip_len - 1u32, .Some(t)) }
+    if s.clip_t0 == 0u32 && s.clip_t1 >= s.last_track() { s.song.clear_moves(at, at + s.clip_len - 1u32) }
+    for m in s.clip_moves { s.song.put_move(Move { bar: m.bar + at, ..m }) }
+    for n in s.clip { if n.bar + at < MAX_BARS && n.ch <= s.last_track() && s.song.notes.len() < MAX_NOTES { s.song.notes.push(Note { bar: n.bar + at, ..n }) } }
+    s.changed()
+    s.note("Pasted at bar ${at + 1u32}", false)
+}
+
+/// Opens the small prompt at the pointer, about whatever is under it.
+fn App.point(mut s: App, x: f32, y: f32) needs { Mac, std.sys.Fs } {
+    let f = s.frame()
+    let a: Act = if s.under(x, y) is .Some(h) { h.act } else { .None }
+    s.drag.on = false
+    if x >= f.ai_x && y > TOP { s.act(.Talk); return }
+    let c = Scope { from: s.sel_from, to: s.sel_to, t0: s.sel_t0, t1: s.sel_t1, all: false, about: "" }
+    let chips: Vec<u32> = [9u32, 10u32, 11u32, 12u32]
+    let me = s.song.tracks[s.tr.to_u64()].name.clone()
+    let whole = Scope { t0: s.tr, t1: s.tr, all: false }
+    let tone = Scope { t0: s.tr, t1: s.tr, all: false, firm: true, offer: PICK_SOUND }
+    let sound: Vec<u32> = [23u32, 16u32, 17u32, 18u32, 19u32]
+    match a {
+        .Cell { tr } => {
+            let b = s.bar_at(x)
+            // Inside the selection it is about all of it; elsewhere, about the bar that was clicked.
+            if b < s.sel_from || b > s.sel_to || tr < s.sel_t0 || tr > s.sel_t1 {
+                s.anchor = b; s.anchor_t = tr; s.tr = tr; s.sel_t0 = tr; s.sel_t1 = tr
+                s.select(b, b)
+                c = Scope { from: b, to: b, t0: tr, t1: tr, all: false, about: "" }
+            }
+            c.about = s.place_name()
+        }
+        .Ruler | .Band => {
+            let b = s.bar_at(x)
+            if b < s.sel_from || b > s.sel_to { s.anchor = b; s.select(b, b) }
+            s.sel_t0 = 0u32; s.sel_t1 = ALL
+            c = Scope { from: s.sel_from, to: s.sel_to, all: false, about: s.place_name() }
+        }
+        .Step { tr } => {
+            let i = s.step_at(x)
+            let bar = s.sel_from + i / 16u32
+            c = Scope { from: bar, to: bar, t0: tr, t1: tr, all: false, about: "${s.song.tracks[tr.to_u64()].name} in bar ${bar + 1u32}, around step ${i % 16u32}" }
+            chips = [13u32, 14u32, 15u32, 9u32]
+        }
+        .Roll | .Keys => {
+            let (key, bar, at) = s.roll_at(x, y)
+            c = Scope { from: bar, to: bar, t0: s.tr, t1: s.tr, all: false, about: "$me in bar ${bar + 1u32}, near ${NOTE_NAMES[(key % 12u32).to_u64()]}${key / 12u32 - 1u32} at step ${at / STEP}" }
+            chips = [13u32, 14u32, 9u32, 12u32]
+        }
+        .Pick { tr } | .Mute { tr } | .Solo { tr } | .Vol { tr } | .Pan { tr } => {
+            c = Scope { t0: tr, t1: tr, all: false, about: "The ${s.song.tracks[tr.to_u64()].name} channel" }
+            chips = [13u32, 14u32, 16u32, 18u32]
+        }
+        .Knob { i } => {
+            c = move tone
+            c.about = "The sound of $me, ${knob_name(s.song.tracks[s.tr.to_u64()].kind, i.to_u64())} knob"
+            chips = move sound
+        }
+        .Layer { .. } | .LayerMix { .. } | .LayerDial { .. } | .LayerOn { .. } | .Stock { .. } | .Stocks => { c = move tone; c.offer = PICK_FX; c.about = "The effects on $me"; chips = [16u32, 17u32, 18u32, 19u32] }
+        .Send { .. } | .Preset { .. } | .Family { .. } | .Shelf | .Audition | .Better | .Sound { .. } => { c = move tone; c.about = "The sound of $me"; chips = move sound }
+        .Groove { .. } | .Feel { .. } | .Plain | .Beats { .. } => { c = Scope { from: s.sel_from, to: s.sel_to, all: false, about: "The feel of ${s.bars_name()}" }; chips = [10u32, 11u32, 12u32, 14u32] }
+        .Bpm | .Globe { .. } | .Swing | .Master { .. } => { c = Scope { about: "Tempo and mix" }; chips = [20u32, 21u32, 10u32] }
+        .Tab { .. } => if s.tab == TAB_SOUND { c = move tone; c.about = "The sound of $me"; chips = move sound } else { c.about = s.place_name() }
+        _ => {
+            if f.area(x, y) == 1 && s.tab == TAB_SOUND { c = move tone; c.about = "The sound of $me"; chips = move sound }
+            else if f.area(x, y) == 0 { c = Scope {}; chips = [6u32, 7u32, 8u32] }
+            else { c.about = s.place_name() }
+        }
+    }
+    s.open_pop(x, y, move c, move chips)
+}
+
+fn App.open_pop(mut s: App, x: f32, y: f32, move c: Scope, move chips: Vec<u32>) {
+    let f = s.frame()
+    // A place in time can take a feel right here, without asking.
+    let feels = !c.all && c.to < MAX_BARS && c.from == s.sel_from && c.to == s.sel_to
+    let ph = POP_H + (if feels { 34.0 } else { 0.0 })
+    let py = if y + 14.0 + ph > s.vh - 8.0 { std.num.max(y - ph - 10.0, 8.0) } else { y + 14.0 }
+    // A place that was pointed at always gets a few versions to pick from.
+    if c.offer == 99u32 && !c.all { c.offer = PICK_SONG }
+    s.pop = Pop { on: true, x: std.num.clamp(x - 40.0, 8.0, std.num.max(f.ai_x - POP_W - 6.0, 8.0)), y: py, h: ph, feels, scope: move c, chips: move chips }
+    s.aside = ""
+    s.focus = 2u32
+}
+
+const CODEX_OFF: [str; 13] = ["apps", "plugins", "remote_plugin", "shell_tool", "unified_exec", "view_image", "image_generation", "multi_agent", "hooks", "goals", "memories", "browser_use", "computer_use"]
+const OPENCODE: str = "{\"agent\":{\"seahawk\":{\"mode\":\"primary\",\"description\":\"Writes music\",\"permission\":{\"*\":\"deny\"},\"tools\":{\"*\":false}}}}\n"
+
+/// Sends a request to the AI tool. Returns false when it could not start.
+fn App.ask_ai(mut s: App, move wish: str, move c: Scope) -> bool needs { Mac, std.sys.Fs } {
+    if s.ai_job != 0u32 { s.note("Still working on the last request", false); return false }
+    let input = std.path.join(s.dir, "ask.txt")
+    let output = std.path.join(s.dir, "answer.txt")
+    c.loose = !c.all && !s.strict && !c.firm
+    let ok = try {
+        std.sys.write_text(input, "${ask(if s.takes.on { s.takes.base.clone() } else { s.song.clone() }, c, wish, s.talk, s.stage())}${s.pace_words()}")?
+        // OpenCode's own agents can read files, so it gets one with every tool taken away.
+        if s.tool == 2u32 { std.sys.write_text(std.path.join(s.dir, "opencode.json"), OPENCODE)? }
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !ok { s.note("Could not write to ${s.dir}", true); return false }
+    let args = s.command(input)
+    if args.is_empty() { s.note("Type the command to run first", true); s.setup = true; s.find_tools(); s.focus = 3u32; return false }
+    s.ai_job = Mac.job_start(argv(args), cstr(input), cstr(output), cstr(s.dir))
+    if s.ai_job == 0u32 { s.note("Too many jobs are running", true); return false }
+    s.ai_ns = std.perf.now_ns()
+    s.talk.push(Turn { me: true, text: if c.shown.len() > 0 { c.shown.clone() } else { wish.trim() }, about: if c.all { "" } else if c.loose { "Around ${c.about.clone()}" } else { c.about.clone() } })
+    s.asked = wish.clone()
+    s.asked_scope = c.clone()
+    s.ai_scope = if c.loose { Scope { offer: c.offer } } else { move c }
+    s.pop.on = false
+    if !s.takes.on { s.focus = 1u32 }
+    s.note("You can keep playing and editing while it writes", false)
+    true
+}
+
+
+/// The command line for the chosen tool. Codex, Claude and OpenCode run without shell,
+/// mail, web or other connected tools: they only read the song and answer. The request arrives on their input.
+/// How long to think, in words, for agents that have no option for it.
+fn App.pace_words(s: App) -> str {
+    if s.tool < 2u32 || s.effort == 1u32 { return "" }
+    if s.effort == 0u32 { "\nAnswer quickly. Think as little as you can.\n" } else { "\nTake your time. Think it through and check your answer before you give it.\n" }
+}
+
+fn App.command(s: App, input: str) -> Vec<str> {
+    let more = split_words(s.options[s.tool.to_u64()])
+    let out: Vec<str> = match s.tool {
+        0u32 => ["codex", "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "-s", "read-only", "-c", "model_reasoning_effort=\"${EFFORT_WORDS[s.effort.to_u64()]}\"", "-c", "web_search=\"disabled\"", "--color", "never"]
+        1u32 => ["claude", "-p", "--safe-mode", "--tools", "", "--no-session-persistence", "--effort", EFFORT_WORDS[s.effort.to_u64()].clone(), "--output-format", "text"]
+        2u32 => ["env", "PWD=${s.dir}", "opencode", "run", "--archived", "--agent", "seahawk"]
+        _ => split_words(s.own)
+    }
+    if out.is_empty() { return out }
+    // Left to itself Codex can reach the shell and every app connected to the account, such as mail.
+    // A song from a stranger is part of the request, so none of that may be within reach.
+    if s.tool == 0u32 { for name in CODEX_OFF { out.push("-c"); out.push("features.$name=false") } }
+    let model = s.models[s.tool.to_u64()].trim()
+    if model.len() > 0 { out.push("--model"); out.push(model) }
+    // A command of one's own may name the file with the request instead of reading its input.
+    for w in more { out.push(w.clone()) }
+    for i in 0..out.len() { out[i] = out[i].replace("{file}", input) }
+    if s.tool == 0u32 { out.push("-") }
+    out
+}
+
+/// Splits a command into words. Quotes keep spaces together; nothing else is special, since no shell runs it.
+pub fn split_words(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let b: [u8] = text
+    let word: Vec<u8> = []
+    let open: u8 = 0u8
+    let any = false
+    for c in b {
+        if open != 0u8 { if c == open { open = 0u8 } else { word.push(c) } }
+        else if c == '"' || c == '\'' { open = c; any = true }
+        else if c == ' ' { if any || !word.is_empty() { out.push((try std.text.from_utf8(word)).ok() ?? ""); word = []; any = false } }
+        else { word.push(c) }
+    }
+    if any || !word.is_empty() { out.push((try std.text.from_utf8(word)).ok() ?? "") }
+    out
+}
+
+/// The last thing a tool complained about, without colour codes.
+fn App.complaint(s: App, file: str) -> str needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(std.path.join(s.dir, file)) ?? ""
+    let last = ""
+    for l in text.split("\n") {
+        let out: Vec<u8> = []
+        let skip = false
+        for c in std.bytes.of_str(l) { if c == 27u8 { skip = true }; if !skip && c >= 32u8 { out.push(c) }; if skip && c >= 'A' && c != '[' { skip = false } }
+        let line = ((try std.text.from_utf8(out)).ok() ?? "").trim()
+        if line.len() > 0 { last = line }
+    }
+    short(last, 180)
+}
+
+fn App.reply(mut s: App, text: str, bad: bool) {
+    s.talk.push(Turn { me: false, text: text.clone() })
+    while s.talk.len() > 80 { let _ = s.talk.remove(0) ?? Turn { me: false, text: "" } }
+    s.note(if bad { "Nothing changed" } else { "Done. Undo takes it back." }, bad)
+    s.unsaved_ns = std.perf.now_ns()
+    s.said_ns = std.perf.now_ns()
+}
+
+pub fn App.ai_done(mut s: App, ok: bool) needs { Mac, std.sys.Fs } {
+    s.ai_job = 0u32
+    let building = s.ideas.building
+    s.ideas.building = false
+    let styled = s.lock.len() > 0
+    s.lock = ""
+    if s.stopping { s.stopping = false; s.reply("Stopped. Nothing changed.", true); return }
+    if !ok {
+        let why = s.complaint("answer.txt.err")
+        s.reply("The agent stopped without an answer. ${if why.len() > 0 { "It said: $why" } else { "Check that it is installed and signed in" }}${if why.ends_with(".") { "" } else { "." }} Setup, at the top right, lets you test it or pick another one.", true)
+        return
+    }
+    let text = std.sys.Fs.read_text(std.path.join(s.dir, "answer.txt")) ?? ""
+    // While options are open the song is one of them; new ones start from what was there before.
+    let base = if s.takes.on { s.takes.base.clone() } else { s.song.clone() }
+    let next = base.clone()
+    s.seed = s.seed.wrapping_mul(31u32).wrapping_add(17u32)
+    let (found, bed) = base.ideas(s.ideas, s.sel_from, text, s.seed)
+    if found.on && s.ideas.again && !styled {
+        // The song stays as it is; only what is on offer changes, next to what plays now.
+        for lead in [false, true] {
+            let old = s.ideas.list(lead)
+            let new = found.list(lead)
+            for i in old { if s.song.named(i.name).is_some() { new = put_first(i, new) } }
+            if lead { s.ideas.leads = move new } else { s.ideas.hooks = move new }
+        }
+        s.ideas.want_hook = ""
+        s.ideas.want_lead = ""
+        s.ideas.bars = std.num.max(s.ideas.bars, found.bars)
+        s.reply(if found.said.len() > 0 { found.said.clone() } else { "Here are others." }, false)
+        s.note("Click one to hear it", false)
+        return
+    }
+    if found.on && !building && !styled {
+        if s.takes.on { s.takes_close(base.clone()) }
+        let names = ""
+        for i in found.hooks { names.push("${if names.len() > 0 { ", " } else { "" }}\"${i.name}\"") }
+        for i in found.leads { names.push("${if names.len() > 0 { ", " } else { "" }}\"${i.name}\"") }
+        s.reply("${if found.said.len() > 0 { "${found.said} " } else { "" }}Your hooks and leads: $names.", false)
+        s.note(if found.fresh { "Pick a hook and a lead, then build the song" } else { "Pick what you like, then work it into the song" }, false)
+        s.ideas_open(move found, move bed)
+        return
+    }
+    let list = base.takes(s.ai_scope, text, s.seed)
+    let offer = s.ai_scope.offer
+    let choose = offer == PICK_SONG || offer == PICK_SOUND || offer == PICK_FX
+    let words = takes_words(text)
+    let said = if list.len() == 1 && !choose { list[0].why.clone() } else if list.is_empty() { try { next.apply(s.ai_scope, text, s.seed)? } catch {
+        std.json.Bad { .. } | std.Malformed { .. } => { s.reply("I could not turn that answer into music, so nothing changed. Try saying it another way.", true); return }
+    } } else { "" }
+    if list.is_empty() && choose && next != base { list.push(Take { name: "This one", why: said.clone(), song: next.clone() }) }
+    if list.len() > 1 || (choose && !list.is_empty()) {
+        let names = ""
+        for t in list { names.push("${if names.len() > 0 { ", " } else { "" }}\"${t.name}\"") }
+        s.reply("${if words.len() > 0 { "$words " } else { "" }}${if list.len() > 1 { "Your options" } else { "Your option" }}: $names.", false)
+        s.note("Pick one", false)
+        if s.takes.on { s.takes_close(base.clone()) }
+        let wish = s.asked.clone()
+        let scope = s.asked_scope.clone()
+        s.takes_open(move words, move list, move scope, wish)
+        return
+    }
+    if s.takes.on {
+        // Only words came back, so the options stay where they are.
+        s.reply(if said.len() > 0 { said } else { "I have no others for this." }, false)
+        s.note("Ready", false)
+        return
+    }
+    if list.len() == 1 { next = list[0].song.clone() }
+    if next == s.song && !building {
+        // Only words, such as a question back.
+        if s.ideas.on { s.ideas.said = short(said, 700) }
+        s.reply(if said.len() > 0 { said } else { "Nothing needed to change." }, false)
+        s.note("Ready", false)
+        return
+    }
+    s.changed_cells = differing(s.song, next)
+    s.glow = 1.0
+    let first = s.song.used() == 0u32
+    s.mark()
+    if building && s.ideas.fresh {
+        // What was chosen for the whole song holds, whatever the answer says about it.
+        let was = s.song.clone()
+        next.bpm = was.bpm; next.time = was.time
+        next.swing = was.swing; next.lay = was.lay; next.loose = was.loose; next.fine = next.sixteenths()
+        next.duck = was.duck; next.echo = was.echo; next.room = was.room; next.looks = was.looks.clone()
+    }
+    s.song = move next
+    if !building { s.step_moved() }
+    s.changed()
+    if first { s.sel_t0 = 0u32; s.sel_t1 = ALL; s.select(0u32, std.num.min(s.song.bars, 4u32) - 1u32) }
+    // Show the change if none of it is in view.
+    let seen = s.changed_cells.is_empty()
+    for c in s.changed_cells { let b = (c / 128u32).to_f32(); if b + 1.0 > s.left && b < s.left + s.zoom { seen = true } }
+    if !seen { s.show(s.changed_cells[0] / 128u32) }
+    s.aim()
+    if styled {
+        s.whole = true
+        s.sel_t0 = 0u32; s.sel_t1 = ALL
+        s.zoom = std.num.clamp(s.song.used().to_f32(), 16.0, 128.0)
+        s.look(0.0)
+        s.select(0u32, 3u32)
+        s.play_seq += 1u32
+        s.stale = true
+    }
+    if s.ideas.on {
+        // Once there is more than the ideas, the choice is over.
+        if building || styled || !s.ideas.fresh || s.song.used() > s.ideas.at + s.ideas.bars {
+            if !styled { s.remember() }
+            s.trial = []
+            s.ideas = Ideas {}
+            s.whole = true
+            s.sel_t0 = 0u32; s.sel_t1 = ALL
+            s.zoom = std.num.clamp(s.song.used().to_f32(), 16.0, 128.0)
+            s.look(0.0)
+            // Show the first bars that the picked part plays in.
+            let from: u32 = MAX_BARS
+            for n in s.song.notes { if n.ch == s.tr { from = std.num.min(from, n.bar) } }
+            if from >= MAX_BARS - 4u32 { from = 0u32 }
+            s.select(from, from + 3u32)
+        } else { s.ideas.said = short(said, 700) }
+    }
+    s.reply(if said.len() > 0 { said } else { "Done." }, false)
+}
+
+/// The tool and its options belong to this computer, never to a song.
+@derive(std.Json)
+struct Settings { tool: u32 = 0u32, options: Vec<str> = [], chat: bool = true, models: Vec<str> = [], effort: u32 = 1u32, own: Option<str> = .None, party: bool = true, theme: u32 = 0u32 }
+
+fn App.keep_settings(s: App) needs { std.sys.Fs } {
+    let _: Option<()> = try std.sys.write_text(std.path.join(s.dir, "settings.json"), std.json.encode(Settings { tool: s.tool, options: s.options.clone(), chat: s.chat, models: s.models.clone(), effort: s.effort, own: .Some(s.own.clone()), party: s.party, theme: s.theme }))
+}
+
+pub fn App.load_settings(mut s: App) needs { std.sys.Fs } {
+    let r = try { std.json.decode<Settings>(std.sys.Fs.read_text(std.path.join(s.dir, "settings.json"))?)? } catch { std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => return }
+    s.tool = std.num.min(r.tool, 3u32)
+    s.chat = r.chat
+    s.party = r.party
+    s.theme = std.num.min(r.theme, (themes().len() - 1).to_u32())
+    for i in 0..std.num.min(r.options.len(), 4) { s.options[i] = r.options[i].clone() }
+    for i in 0..std.num.min(r.models.len(), 4) { s.models[i] = r.models[i].clone() }
+    s.effort = std.num.min(r.effort, 2u32)
+    // Settings from before had one's own command among the options.
+    if r.own is .Some(line) { s.own = line.clone() } else { s.own = s.options[3].clone(); s.options[3] = "" }
+}
+
+fn App.save(mut s: App) needs { Mac, std.sys.Fs } {
+    let .Some(path) = s.pick(1u32, "${if s.song.title.len() > 0 { s.song.title.clone() } else { "My song" }}.json") else { return }
+    let name = (try std.path.file_name(path)).ok() ?? "Song"
+    s.song.title = if name.ends_with(".json") { name[0..name.len() - 5].clone() } else { name.clone() }
+    let ok = try { std.sys.write_text(path, s.packed().file())?; true } catch { std.sys.IoError { .. } => false }
+    s.note(if ok { "Saved. The file holds the whole song, so you can share it as it is." } else { "Could not save there" }, !ok)
+}
+
+fn App.pick(s: App, save: u32, name: str) -> Option<str> needs { Mac } {
+    let buf = Vec.filled<u8>(2048, 0u8)
+    if Mac.pick(save, cstr(name), cstr(s.music), mut buf) == 0u32 { return .None }
+    let n: u64 = 0
+    while n < buf.len() && buf[n] != 0u8 { n += 1 }
+    buf.truncate(n)
+    (try std.text.from_utf8(buf)).ok()
+}
+
+pub fn App.load(mut s: App, path: str) -> bool needs { std.sys.Fs } {
+    let song = try { std.json.decode<Song>(std.sys.Fs.read_text(path)?)? } catch { std.sys.IoError { .. } => return false, std.Malformed { .. } => return false, std.json.Bad { .. } => return false }
+    // Any other JSON file would read as an empty song, so ask for a sign that this is one.
+    if song.tracks.is_empty() { return false }
+    let voiced = song.version < 2u32 && has_voice(song)
+    song.mend()
+    s.song = move song
+    s.unheard = true
+    s.ideas = Ideas {}
+    s.starting = false
+    s.tr = 0u32
+    s.sel_t0 = 0u32
+    s.sel_t1 = ALL
+    s.changed()
+    s.select(0u32, std.num.min(3u32, s.song.bars - 1u32))
+    if voiced { s.note("Opened without its voice track, which Heartbeat no longer plays", false) } else { s.note("Opened", false) }
+    true
+}
+
+fn has_voice(s: Song) -> bool {
+    for n in s.notes { if n.ch == 7u32 { return true } }
+    false
+}
+
+fn App.open(mut s: App) needs { Mac, std.sys.Fs } {
+    let .Some(path) = s.pick(0u32, "x.json") else { return }
+    s.mark()
+    let ok = s.load(path)
+    if !ok { s.note("That file is not a Heartbeat song", true) }
+}
+
+fn App.export(mut s: App) needs { Mac } {
+    let .Some(path) = s.pick(1u32, "My song.wav") else { return }
+    let ok = s.bounce(path)
+    s.note(if ok == 1u32 { "Exporting" } else { "Could not export" }, ok != 1u32)
+}
+
+/// Writes the whole song to a sound file in the background.
+pub fn App.bounce(s: App, path: str) -> u32 needs { Mac } {
+    let (ch, fx, mix) = s.song.chans()
+    let set = s.clock()
+    set.mix_n = mix
+    set.mix_at = fx.len().to_u32() - mix
+    Mac.export(cstr(path), s.song.events(), ch, fx, set, s.starts[s.starts.len() - 1], s.song.seconds())
+}
+
+fn App.beat(mut s: App) needs { Mac, std.sys.Fs } {
+    let now = std.perf.now_ns()
+    s.tick = Mac.tick()
+    s.phrase_beat(now)
+    s.test_beat()
+    s.live_beat()
+    for i in 0..s.song.tracks.len().to_u32() {
+        let k = i.to_u64()
+        s.levels[k] = std.num.max(std.num.min(Mac.meter(i) * 0.8, 1.0), s.levels[k] * 0.88)
+    }
+    s.party_beat()
+    s.level = std.num.max(std.num.min((Mac.meter(128u32) + Mac.meter(129u32)) * 0.5, 1.0), s.level * 0.9)
+    if s.ai_job != 0u32 {
+        let st = Mac.job_poll(s.ai_job)
+        if st > 1u32 { s.ai_done(st == 2u32) } else if st == 1u32 {
+            if since(now, s.ai_ns) / 1000000000 > 600 { s.act(.Stop) }
+        }
+    }
+    // The view turns the page as the song plays, and moves along when a drag reaches its edge.
+    let f = s.frame()
+    if s.playing && s.follow && !s.drag.on {
+        let (hb, ht) = s.head()
+        let head = hb.to_f32() + ht / 384.0
+        if head >= s.left + s.zoom || head < s.left { s.look(std.f32.floor(head)) }
+    }
+    if s.drag.on && (s.drag.act is .Ruler | .Cell { .. }) && s.mx >= 0.0 {
+        let was = s.left + s.top
+        if s.drag.act is .Cell { .. } { if s.my > f.cells_y + f.cell_h * f.rows.to_f32() { s.top += 0.12 } else if s.my < f.cells_y { s.top -= 0.12 }; s.hold() }
+        if s.mx > f.cells_x + f.cells_w - 6.0 { s.look(s.left + s.zoom * 0.008) } else if s.mx < f.cells_x + 2.0 { s.look(s.left - s.zoom * 0.008) }
+        if s.left + s.top != was { s.drag_to(s.mx, s.my) }
+    }
+    let under: Act = if s.under(s.mx, s.my) is .Some(h) { h.act } else { .None }
+    if under != s.hover || s.drag.on { s.hover = under; s.hover_ns = now }
+    let ex = Mac.export_state()
+    if ex == 2u32 { s.note("Exported", false) }
+    if ex == 3u32 { s.note("The export failed", true) }
+    if s.glow > 0.0 { s.glow = std.num.max(s.glow - 0.006, 0.0) }
+    // A control area wakes up while the pointer is in it, and steps back afterwards.
+    let near = if s.drag.on { s.frame().area(s.drag.x, s.drag.y) } else { s.frame().area(s.mx, s.my) }
+    for i in 0..5u64 {
+        let goal = if i == near { 0.0 } else { 1.0 }
+        s.quiet[i] = s.quiet[i] + (goal - s.quiet[i]) * 0.14
+    }
+    if s.unsaved_ns != 0 && since(now, s.unsaved_ns) > 2000000000 {
+        s.unsaved_ns = 0
+        try { std.sys.write_text(std.path.join(s.dir, "autosave.json"), s.kept())?; std.sys.write_text(std.path.join(s.dir, "talk.json"), std.json.encode(s.talk))?; std.sys.write_text(std.path.join(s.dir, "ideas.json"), std.json.encode(s.ideas))? } catch { std.sys.IoError { .. } => s.note("Autosave failed", true) }
+    }
+}
+
+pub fn App.on(mut s: App, move msg: Msg) needs { Mac, std.sys.Fs } {
+    match move msg {
+        .Tick => s.beat()
+        .Down { x, y, right, clicks, shift } => { s.mx = x; s.my = y; s.press(x, y, right, clicks, shift) }
+        .Move { x, y } => { s.mx = x; s.my = y; if s.drag.on { s.drag_to(x, y) } }
+        .Up => {
+            // A card in the stack that was not dragged opens.
+            if s.drag.on && !s.drag.size { if s.drag.act is .Layer { i } { s.drag.on = false; s.act(.Layer { i }) } }
+            if s.drag.on && (s.drag.act is .Pad { .. }) { if s.drag.act is .Pad { i } { s.pad_up(i) } }
+            let lasso = s.drag.on && s.drag.size && (s.drag.act is .Ruler | .Cell { .. })
+            s.drag.on = false
+            s.ghost = 0u32
+            // Letting go of a dragged selection asks what should change there.
+            if lasso && s.song.used() > 0u32 && !s.takes.on {
+                let c = Scope { from: s.sel_from, to: s.sel_to, t0: s.sel_t0, t1: s.sel_t1, all: false, about: s.place_name() }
+                s.open_pop(s.mx, s.my, move c, [9u32, 10u32, 11u32, 12u32])
+            }
+        }
+        .Wheel { x, y, dx, dy, zoom } => if s.under(x, y) is .Some(h) {
+            // With more channels than fit, up and down move through them.
+            if h.act is .Cell { .. } && !zoom && s.song.tracks.len() > s.frame().rows && std.f32.abs(dy) > std.f32.abs(dx) { s.top -= dy / 24.0; s.hold(); if s.drag.on { s.drag_to(x, y) }; return }
+            if h.act is .Step { .. } | .Pick { .. } | .Mute { .. } | .Solo { .. } | .Vol { .. } | .Pan { .. } | .Rack { s.rack_top -= dy / 24.0; if y < s.frame().ed_y { s.top -= dy / 24.0 }; s.hold(); return }
+            if h.act is .TakePlay { .. } | .TakePick { .. } | .TakeShelf { let b = s.board(); s.takes.top = std.num.clamp(s.takes.top - dy / 60.0, 0.0, (b.rows - b.fit).to_f32()); return }
+            if h.act is .Shelf | .Sound { .. } | .Family { .. } {
+                let g = s.frame()
+                let rows = ((family(s.family_now()).len() + g.shelf_cols - 1) / g.shelf_cols).to_f32()
+                s.shelf = std.num.clamp(s.shelf - dy / 24.0, 0.0, std.num.max(rows - g.shelf_rows.to_f32(), 0.0))
+                return
+            }
+            if h.act is .Ruler | .Cell { .. } | .Overview | .Band | .Energy | .Played { .. } {
+                let f = s.frame()
+                s.follow = false
+                // The song has no up and down to scroll, so either direction moves along it.
+                if zoom { s.zoom_at(x, std.f32.exp2(dy / 160.0)) } else { s.look(s.left + (dx + dy) / f.cells_w * s.zoom) }
+                if s.drag.on { s.drag_to(x, y) }
+            }
+            if h.act == .Pen { if dy > 0.0 && s.pen_top > 0 { s.pen_top -= 1 } else if dy < 0.0 && s.pen_top + s.pen_rows() < s.flow.lines.len() { s.pen_top += 1 }; return }
+            if h.act is .Roll | .Keys { s.low = if dy < 0.0 { std.num.min(s.low + 1u32, 84u32) } else if s.low > 12u32 { s.low - 1u32 } else { 12u32 } }
+        }
+        .Do(a) => s.act(a)
+        .Wish(t) => { s.wish = move t; s.typing = 0u32 }
+        .PenKey { key, mods } => if s.wish.len() == 0 && mods.cmd && (key is .Char { ch: 90u32 | 122u32 }) {
+            // With nothing written there is nothing to take back but the last change to the song.
+            s.act(if mods.shift { .Redo } else { .Undo })
+        } else if s.wish.len() == 0 && key == .Space { s.act(.Play) } else { s.typing = 0u32; s.pen_ns = std.perf.now_ns(); if s.pen_key(key, mods) { s.act(.Ask { here: false }) } }
+        .PenText(t) => { s.typing = 0u32; s.pen_ns = std.perf.now_ns(); s.pen_mark = ""; s.pen_put(t) }
+        .PenMark(t) => { s.pen_mark = move t; s.pen_ns = std.perf.now_ns() }
+        .PenOn(on) => { s.pen_on = on; s.pen_mark = ""; s.pen_ns = std.perf.now_ns() }
+        .Chords(t) => { s.chords = move t; s.typing = 1u32 }
+        .Sonic(t) => { s.sonic = move t; s.typing = 2u32 }
+        .FxWish(t) => { s.fx_wish = move t; s.typing = 3u32 }
+        .More(t) => { s.more = move t; s.typing = 4u32 }
+        .Model(t) => { s.models[s.tool.to_u64()] = t.replace("\n", " "); s.tested = "" }
+        .Name(t) => if !s.takes.on && s.lock.len() == 0 { let me = s.tr.to_u64(); s.song.tracks[me].name = short(t, 24); if s.unsaved_ns == 0 { s.unsaved_ns = std.perf.now_ns() } }
+        .Option(t) => { let k = s.tool.to_u64(); s.options[k] = t.replace("\n", " "); s.tested = "" }
+        .Own(t) => { s.own = t.replace("\n", " "); s.tested = ""; s.found[3] = s.own.trim().len() > 0 }
+        .Aside(t) => { s.aside = move t }
+        .Enter => if s.lock.len() > 0 {} else if s.setup { s.act(.Setup) } else if s.pop.on { s.act(.Ask { here: true }) }
+            else if s.start_shown() && s.typing == 4u32 { s.act(.StartAsk) }
+            else if s.step() == 3u32 && s.typing == 4u32 { s.act(.WayBuild) }
+            else if (s.takes.on || s.ideas_shown()) && s.typing == 4u32 { if s.more.trim().len() > 0 { s.act(if s.takes.on { .TakeMore } else { .IdeaMore }) } }
+            else if !s.takes.on && s.typing == 2u32 { s.act(.MakeSound) } else if !s.takes.on && s.typing == 3u32 { s.act(.MakeFx) }
+            else if s.typing == 1u32 && s.chords.trim().len() > 0 {
+            let (a, b) = (s.sel_from, s.sel_to)
+            s.mark()
+            if s.song.write_changes(a, b, s.chords) { s.chords = ""; s.changed(); s.note("Chords written in ${s.bars_name()}. Bass, arp and lead follow them.", false) } else { let _ = (try s.undo.pop()).ok(); s.note("Write chords like Am | F | C G", true) }
+        } else if s.chat { s.act(.Ask { here: false }) }
+        .Escape => if s.theming { s.theming = false } else if s.lock.len() > 0 {} else if s.setup { s.act(.Setup) } else if s.takes.on { s.act(if s.takes.full { .TakeBack } else { .TakeNone }) } else if s.pop.on { s.pop.on = false } else if s.ideas.again { s.wizard_close() } else if s.start_shown() { s.act(if s.ideas.on { .WayGo { step: 1u32 } } else { .StartEmpty }) } else if s.ideas_shown() { s.picking = false } else if s.layer < 99 { s.layer = 99 } else if s.ai_job != 0u32 { s.act(.Stop) }
+        .DeleteBars => s.act(.Clear)
+    }
+    if s.starting && !s.ideas.on && s.song.used() > 0u32 { s.starting = false }
+    s.step_ready()
+    if s.stale { s.send() }
+}
+
+/// The song as it is saved: while takes are open, the one before them.
+fn App.kept(s: App) -> str { if s.takes.on { s.takes.base.file() } else { s.song.file() } }
+
+/// Writes changes the timer has not saved yet.
+pub fn App.finish(s: App) needs { std.sys.Fs } {
+    if s.unsaved_ns == 0 { return }
+    let _: Option<()> = try std.sys.write_text(std.path.join(s.dir, "autosave.json"), s.kept())
+    let _: Option<()> = try std.sys.write_text(std.path.join(s.dir, "talk.json"), std.json.encode(s.talk))
+    let _: Option<()> = try std.sys.write_text(std.path.join(s.dir, "ideas.json"), std.json.encode(s.ideas))
+}
+
+/// A short track with a gap before the drop, so Play and Fill the gaps both have something to work with.
+pub fn demo() -> Song {
+    let s = Song.fresh()
+    s.title = "Demo"
+    s.bpm = 126.0
+    s.duck = 0.62
+    let _ = s.write_changes(0u32, 27u32, "Fmaj7 | G | Am7 | Em7")
+    let bass: u32 = 3u32
+    let chords: u32 = 4u32
+    let pluck: u32 = 5u32
+    let lead: u32 = 6u32
+    // A pluck and a filter that opens, then a full groove.
+    s.make_arp(pluck, 0u32, 11u32, 2, 3u32)
+    s.make_comp(chords, 0u32, 7u32, 0, 3u32)
+    s.make_beat(4u32, 11u32, 0, 4u32)
+    s.make_bass(bass, 4u32, 11u32, 2, 5u32)
+    s.make_comp(chords, 8u32, 11u32, 1, 3u32)
+    // The drop, after four empty bars.
+    s.make_beat(16u32, 27u32, 0, 9u32)
+    s.make_bass(bass, 16u32, 27u32, 3, 7u32)
+    s.make_comp(chords, 16u32, 27u32, 4, 5u32)
+    s.make_line(lead, 16u32, 23u32, 3, 21u32)
+    s.make_line(lead, 24u32, 27u32, 1, 22u32)
+    let _ = s.copy_track(lead, true, true)
+    let high = s.tracks.len() - 1
+    s.tracks[high].name = "Lead, octave up"
+    s.tracks[high].vol = 0.32
+    s.tracks[high].rev = 0.55
+    s.shift(16u32, 27u32, high.to_u32(), 12i32)
+    s.make_moment(16u32, 16u32, 1)
+    s.make_moment(24u32, 24u32, 1)
+    s.set_feel(feel_of(5, 0u32, 3u32))
+    s.sections = [Section { bar: 0u32, name: "Intro" }, Section { bar: 4u32, name: "Groove" }, Section { bar: 16u32, name: "Drop" }]
+    s.bars = 28u32
+    s
+}
