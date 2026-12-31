@@ -33,3 +33,7 @@ You need a Mac with Apple silicon, macOS 15 or later, and Codex, Claude Code or 
     open build/Seahawk.app
 
 Written in [Blood](https://blood-lang.org), with Metal shaders. The [guide](docs/guide.md) covers every feature and how the code is laid out.
+
+## License
+
+[MIT](LICENSE)
