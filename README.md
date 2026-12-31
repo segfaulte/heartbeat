@@ -16,9 +16,24 @@ You need a Mac with Apple silicon, macOS 15 or later, and one of those agents. C
 
 ## Build from source
 
-    git clone https://github.com/segfaulte/heartbeat.git && cd heartbeat
-    ./toolchain.sh && ./make-app.sh
-    open build/Seahawk.app
+You need a Mac with Apple silicon, macOS 15 or later, and Apple's command line tools:
+
+    xcode-select --install
+
+Get the code and the compiler. `toolchain.sh` downloads [Blood](https://blood-lang.org) 0.0.23 (130 MB) into the project folder. Blood also keeps a cache of about 300 MB in `~/.cache/blood`, which you can delete at any time.
+
+    git clone https://github.com/segfaulte/heartbeat.git
+    cd heartbeat
+    ./toolchain.sh
+
+Build the app and open it:
+
+    APP=build/Heartbeat.app ./make-app.sh
+    open build/Heartbeat.app
+
+After a change, run the tests, then build again:
+
+    PATH="$PWD/.toolchain/bin:$PATH" BLOOD_TOOLCHAIN=local blood test
 
 The [guide](docs/guide.md) covers every feature and how the code is laid out.
 
