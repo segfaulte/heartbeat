@@ -23,6 +23,7 @@ tar xzf "$file" -C "$tmp/x"
 # The archive may hold its files in one folder.
 root="$(dirname "$(find "$tmp/x" -maxdepth 3 -name blood -type f | head -1)")"
 cp -R "$root/." "$into/"
-ln -sfn "../toolchains/v$blood/blood" .toolchain/bin/blood
+ln -sfn "toolchains/v$blood" .toolchain/default
+ln -sfn ../default/blood .toolchain/bin/blood
 echo "Blood $blood is in $PWD/$into"
 packages

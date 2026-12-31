@@ -13,6 +13,10 @@ mkdir -p "$app/MacOS" "$app/Resources"
 rm -f "$app/MacOS/Seahawk"
 cp build/seahawk "$app/MacOS/Seahawk"
 [[ -f native/icon.icns ]] && cp native/icon.icns "$app/Resources/"
+# The licenses of Heartbeat, and of the parts of Blood that are built into it.
+mkdir -p "$app/Resources/licenses"
+cp -f LICENSE "$app/Resources/licenses/Heartbeat.txt"
+for f in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do cp -f ".toolchain/default/$f" "$app/Resources/licenses/Blood-$f"; done
 cat > "$app/Info.plist" <<P
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -23,8 +27,8 @@ cat > "$app/Info.plist" <<P
 <key>CFBundleExecutable</key><string>Seahawk</string>
 <key>CFBundleIconFile</key><string>icon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleShortVersionString</key><string>$(<VERSION)</string>
+<key>CFBundleVersion</key><string>$(<VERSION)</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
 <key>NSHighResolutionCapable</key><true/>

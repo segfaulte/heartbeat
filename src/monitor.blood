@@ -3,6 +3,8 @@ namespace seahawk
 
 const TEAL: u32 = 0x5CF2D6u32
 const SOFT: u32 = 0xB4BDC2u32
+/// The height of the strip at the top, which holds the Mac's window buttons and the name.
+const HEADER: f32 = 36.0
 
 /// Where the parts of the top bar are, from left to right. All share one height.
 @derive(Copy)
@@ -11,7 +13,7 @@ pub struct Deck { pub y: f32, pub h: f32, pub mon_x: f32, pub mon_w: f32, pub bp
 pub fn deck_of(w: f32) -> Deck {
     let end_w: f32 = 172.0
     let bpm_w: f32 = 112.0
-    let left = GAP + 116.0
+    let left = GAP + 118.0
     let end_x = w - GAP - end_w
     let room = end_x - left - bpm_w - 4.0 * 8.0
     let fx_w = std.num.clamp(room * 0.24, 204.0, 340.0)
@@ -19,7 +21,7 @@ pub fn deck_of(w: f32) -> Deck {
     let mon_w = room - fx_w - live_w
     let bpm_x = left + mon_w + 8.0
     let fx_x = bpm_x + bpm_w + 8.0
-    Deck { y: 10.0, h: TOP - 20.0, mon_x: left, mon_w, bpm_x, bpm_w, fx_x, fx_w, live_x: fx_x + fx_w + 8.0, live_w, end_x, end_w }
+    Deck { y: HEADER, h: TOP - HEADER - 10.0, mon_x: left, mon_w, bpm_x, bpm_w, fx_x, fx_w, live_x: fx_x + fx_w + 8.0, live_w, end_x, end_w }
 }
 
 /// The part of the song a bar is in, and the first bar of the next one.
@@ -40,21 +42,21 @@ pub fn Scene.top_bar(mut o: Scene, s: App, f: Frame) {
     let d = deck_of(f.w)
     let y = d.y
     let h = d.h
-    // The name stands under the Mac's window buttons, so the two never meet.
-    o.put(K_LOGO, GAP - 2.0, y + 17.0, 112.0, 36.0, 0xFF3355u32, 1.0, [s.beats[0], if s.playing { 1.0 } else { 0.0 }, 0.0, 0.0], 0u32)
-    o.say("HEART", GAP + 42.0, y + 20.5, 66.0, 14.5, 16u8, INK, 0u8)
-    o.say("BEAT", GAP + 42.0, y + 34.5, 66.0, 14.5, 16u8, 0xFF6B82u32, 0u8)
-    let py = y + 52.0
-    let ph = h - 52.0
+    // The name shares a strip with the Mac's window buttons, which end at 70 and are centered on 16.
+    o.put(K_LOGO, 82.0, 0.0, 126.0, 32.0, 0xFF3355u32, 1.0, [s.beats[0], if s.playing { 1.0 } else { 0.0 }, 0.0, 0.0], 0u32)
+    o.say("HEART", 120.0, 6.0, 42.0, 15.0, 16u8, INK, 0u8)
+    o.say("BEAT", 160.5, 6.0, 42.0, 15.0, 16u8, 0xFF6B82u32, 0u8)
+    // Playing: one large button, and under it the two ways to play: on through the song, or round the chosen bars.
+    let ph = h - 44.0
     let red = s.rec
-    o.put(K_BUTTON, GAP, py, 62.0, ph, if red { 0xFF4D5Eu32 } else { 0x86D454u32 }, 1.0, [12.0, if s.playing { 2.0 } else { 1.0 }, 0.0, 0.0], (if s.playing { 1u32 } else { 0u32 }) | (if inside(s, GAP, py, 62.0, ph) { 2u32 } else { 0u32 }))
-    o.hit(.Play, GAP, py, 62.0, ph)
-    // Two ways to play: on through the song, or round and round the chosen bars.
+    o.put(K_BUTTON, GAP, y, 108.0, ph, if red { 0xFF4D5Eu32 } else { 0x86D454u32 }, 1.0, [12.0, if s.playing { 2.0 } else { 1.0 }, 0.0, 0.0], (if s.playing { 1u32 } else { 0u32 }) | (if inside(s, GAP, y, 108.0, ph) { 2u32 } else { 0u32 }))
+    o.hit(.Play, GAP, y, 108.0, ph)
     for i in 0..2u32 {
         let on = s.whole == (i == 0u32)
-        let by = py + i.to_f32() * (ph * 0.5 + 1.0)
-        o.put(K_BUTTON, GAP + 68.0, by, 40.0, ph * 0.5 - 1.0, AMBER, 1.0, [8.0, 3.0 + i.to_f32(), 0.0, 0.0], (if on { 1u32 } else { 0u32 }) | (if inside(s, GAP + 68.0, by, 40.0, ph * 0.5 - 1.0) { 2u32 } else { 0u32 }))
-        o.hit(.Mode { whole: i == 0u32 }, GAP + 68.0, by, 40.0, ph * 0.5)
+        let bx = GAP + i.to_f32() * 57.0
+        let by = y + ph + 6.0
+        o.put(K_BUTTON, bx, by, 51.0, 38.0, AMBER, 1.0, [8.0, 3.0 + i.to_f32(), 0.0, 0.0], (if on { 1u32 } else { 0u32 }) | (if inside(s, bx, by, 51.0, 38.0) { 2u32 } else { 0u32 }))
+        o.hit(.Mode { whole: i == 0u32 }, bx, by, 51.0, 38.0)
     }
     o.pulse(s, d)
     o.tempo(s, d)

@@ -2,13 +2,15 @@
 
 An AI-first dance music workstation for the Mac. Say what you want to hear, pick a hook, and shape the song by asking.
 
+It works with the coding agent already on your Mac: Claude Code, Codex, OpenCode, or any other harness with a command line. You use your own account, so there is no Heartbeat account or API key to set up.
+
 ![A song playing in Heartbeat](docs/song.webp)
 
 ## Install
 
     curl -fsSL https://raw.githubusercontent.com/segfaulte/heartbeat/main/install.sh | bash
 
-You need a Mac with Apple silicon, macOS 15 or later, and Codex, Claude Code or OpenCode to write the music.
+You need a Mac with Apple silicon, macOS 15 or later, and one of those agents. Choose it under Setup.
 
 ## Pick a hook and a lead
 

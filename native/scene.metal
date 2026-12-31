@@ -409,7 +409,7 @@ static float4 draw(V v, constant Env &e, constant float *wave) {
     }
     case 23: { // the name: a heart that beats, and its pulse running on under the word. p: the kick, whether it plays
         float beat = v.p.y > .5 ? v.p.x : pow(max(sin(e.time * 2.4), 0.), 8.) * .5;
-        float2 q = p - float2(-h.x + 21, 0); float z = 25 * (1 + .12 * beat); q /= z; q.y = -q.y + .54;
+        float2 q = p - float2(-h.x + h.y * 1.17, 0); float z = h.y * 1.36 * (1 + .12 * beat); q /= z; q.y = -q.y + .54;
         float2 a = float2(abs(q.x), q.y); float hd;
         if (a.x + a.y > 1) hd = length(a - float2(.25, .75)) - .35355; else { float s = .5 * max(a.x + a.y, 0.); hd = min(length(a - float2(0, 1)), length(a - s)) * sign(a.x - a.y); }
         hd *= z; float m = COVER(hd);
